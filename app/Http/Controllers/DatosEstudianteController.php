@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Support\Alcance;
+use App\Support\AniosLectivos;
 use App\Support\Barrios;
 use App\Support\CambiosFicha;
 use App\Support\Documentos;
@@ -440,11 +441,15 @@ class DatosEstudianteController extends Controller
     {
         Alcance::exigirEstudiante($request->user(), $estudiante);
         $alumno = DB::table('estudiantes')->whereNull('deleted_at')->where('id', $estudiante)->first() ?? abort(404);
+        // La matrícula que muestra la ficha (la del año que se está viendo, también el planeado);
+        // sin decirla, la del año más reciente que ya empezó.
         $actual = DB::table('matriculas as m')
             ->join('anios_lectivos as al', 'al.id', '=', 'm.anio_lectivo_id')
             ->join('grados as gr', 'gr.id', '=', 'm.grado_id')
-            ->where('m.estudiante_id', $estudiante)->where('al.estado', '<>', 'planeado')
-            ->orderByDesc('al.anio')
+            ->where('m.estudiante_id', $estudiante)
+            ->when($request->integer('matricula_id'),
+                fn ($q, $id) => $q->where('m.id', $id),
+                fn ($q) => $q->where('al.estado', '<>', 'planeado')->orderByDesc('al.anio'))
             ->first(['m.id', 'gr.numero']) ?? abort(404);
 
         $marcados = Documentos::validar($request, Documentos::lista((int) $actual->numero, $alumno->tipo_documento, $alumno->eps));
@@ -497,10 +502,10 @@ class DatosEstudianteController extends Controller
     ];
 
     /**
-     * Pasa a los estudiantes al grupo (de su año en curso): su matrícula activa toma el grupo,
-     * el grado, la sede y la jornada del grupo, y queda la novedad en su historial. Antes de
-     * cambiar a nadie revisa que todos estén activos y a su alcance, que ninguno esté ya en
-     * ese grupo y que alcancen los cupos.
+     * Pasa a los estudiantes al grupo: su matrícula del año del grupo (el que está en curso o el
+     * planeado, después de promover) toma el grupo, el grado, la sede y la jornada del grupo, y
+     * queda la novedad en su historial. Antes de cambiar a nadie revisa que todos estén activos
+     * ese año y a su alcance, que ninguno esté ya en ese grupo y que alcancen los cupos.
      *
      * @param  list<int>  $estudiantes
      * @return array{0: list<array{matricula: int, cambia_grado: bool}>, 1: object}
@@ -508,14 +513,27 @@ class DatosEstudianteController extends Controller
     private function moverA(Request $request, array $estudiantes, int $grupoId, string $razon): array
     {
         $user = $request->user();
+        $nuevo = DB::table('grupos as g')
+            ->join('sedes as s', 's.id', '=', 'g.sede_id')
+            ->join('grados as gr', 'gr.id', '=', 'g.grado_id')
+            ->join('anios_lectivos as al', 'al.id', '=', 'g.anio_lectivo_id')
+            ->where('g.id', $grupoId)
+            ->tap(fn ($q) => Alcance::filtrar($q, $user, 'g.sede_id', 'g.grado_id', 'g.id'))
+            ->first(['g.id', 'g.codigo', 'g.sede_id', 'g.jornada', 'g.anio_lectivo_id', 'g.cupos_proyectados', 's.codigo as sede', 'g.grado_id', 'gr.nombre as grado',
+                'al.anio', 'al.estado as estado_anio']) ?? abort(403);
+        // Un año cerrado ya no se cambia.
+        if (! in_array($nuevo->estado_anio, AniosLectivos::ABIERTOS, true)) {
+            throw ValidationException::withMessages(['grupo_id' => "Ese grupo es de {$nuevo->anio}, un año lectivo que ya cerró."]);
+        }
+
+        // La matrícula de cada uno en el año del grupo.
         $matriculas = DB::table('matriculas as m')
-            ->join('anios_lectivos as al', 'al.id', '=', 'm.anio_lectivo_id')
             ->join('estudiantes as e', 'e.id', '=', 'm.estudiante_id')
             ->leftJoin('grupos as g', 'g.id', '=', 'm.grupo_id')
             ->leftJoin('sedes as s', 's.id', '=', 'm.sede_id')
             ->join('grados as gr', 'gr.id', '=', 'm.grado_id')
             ->whereIn('m.estudiante_id', $estudiantes)
-            ->where('al.estado', 'activo')
+            ->where('m.anio_lectivo_id', $nuevo->anio_lectivo_id)
             ->where('m.estado', 'activo')
             ->whereNull('e.deleted_at')
             ->tap(fn ($q) => Alcance::filtrar($q, $user, 'm.sede_id', 'm.grado_id', 'm.grupo_id'))
@@ -523,19 +541,8 @@ class DatosEstudianteController extends Controller
                 'g.codigo as grupo_actual', 's.codigo as sede_actual', 'gr.nombre as grado_actual']);
         if ($matriculas->pluck('estudiante_id')->unique()->count() !== count($estudiantes)) {
             throw ValidationException::withMessages(['estudiantes' => count($estudiantes) === 1
-                ? 'No está activo en el año en curso o no lo tienes asignado.'
-                : 'Algunos de los marcados no están activos en el año en curso o no los tienes asignados: no se cambió a nadie.']);
-        }
-
-        $nuevo = DB::table('grupos as g')
-            ->join('sedes as s', 's.id', '=', 'g.sede_id')
-            ->join('grados as gr', 'gr.id', '=', 'g.grado_id')
-            ->where('g.id', $grupoId)
-            ->tap(fn ($q) => Alcance::filtrar($q, $user, 'g.sede_id', 'g.grado_id', 'g.id'))
-            ->first(['g.id', 'g.codigo', 'g.sede_id', 'g.jornada', 'g.anio_lectivo_id', 'g.cupos_proyectados', 's.codigo as sede', 'g.grado_id', 'gr.nombre as grado']) ?? abort(403);
-        // Solo a un grupo del mismo año de la matrícula (el año en curso).
-        if ($matriculas->contains(fn ($m) => (int) $m->anio_lectivo_id !== (int) $nuevo->anio_lectivo_id)) {
-            throw ValidationException::withMessages(['grupo_id' => 'Ese grupo es de otro año lectivo.']);
+                ? "No está activo en {$nuevo->anio} o no lo tienes asignado."
+                : "Algunos de los marcados no están activos en {$nuevo->anio} o no los tienes asignados: no se cambió a nadie."]);
         }
 
         $yaEstan = $matriculas->where('grupo_id', $nuevo->id);

@@ -2,7 +2,7 @@ import { nombreBarra } from '@/components/estudiantes/barra';
 import { Razon, dialogo } from '@/components/estudiantes/deshabilitar';
 import { botonPrimario, botonSecundario } from '@/components/formulario';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { type Estudiante, type Grado, type Grupo, type GrupoDestino } from '@/lib/estudiantes';
+import { type Estudiante, type FichaDetalle, type Grado, type Grupo, type GrupoDestino } from '@/lib/estudiantes';
 import { cn } from '@/lib/utils';
 import { type SharedData } from '@/types';
 import { router, useForm, usePage } from '@inertiajs/react';
@@ -588,6 +588,77 @@ export function PromocionEstudiante({
     );
 }
 
+/**
+ * Acción de la ficha lateral viendo el año planeado: de dónde llegó por la promoción. Desde aquí
+ * se deshace (se borra su matrícula de este año) o se marca o quita que reprobó el año en curso,
+ * como desde ese año; la promoción se rehace enseguida (repite su grado, o pasa al siguiente).
+ */
+export function OrigenPromocion({
+    anio,
+    estudianteId,
+    nombre,
+    origen,
+    activo,
+}: {
+    /** El año planeado que se está viendo. */
+    anio: number;
+    estudianteId: number;
+    nombre: string;
+    origen: NonNullable<FichaDetalle['origen']>;
+    /** Activo en el año planeado: se puede deshacer la promoción y marcar la reprobación. */
+    activo: boolean;
+}) {
+    const { auth } = usePage<SharedData>().props;
+    const [enviando, setEnviando] = useState(false);
+    const puede = puedePromover(auth) && activo;
+    const de = origen.grupo ?? origen.grado;
+
+    return (
+        <div className="flex flex-col gap-2">
+            {origen.reprobado ? (
+                <p className="flex items-start gap-2 rounded-[14px] bg-[#FFF4E5] px-4 py-3 text-[14px] text-[#8A4B00]">
+                    <RotateCcw className="mt-0.5 size-4 shrink-0" />
+                    <span>
+                        <b className="font-semibold">Reprobó {origen.grado}</b> ({de} · {origen.anio}): repite {origen.grado} en {anio}.
+                    </span>
+                </p>
+            ) : (
+                <p className="flex items-center gap-2 rounded-[14px] bg-[#EEF2FB] px-4 py-3 text-[14px] text-[#1E3A7B]">
+                    <ArrowUpRight className="size-4 shrink-0" />
+                    <span>
+                        Promovido desde <b className="font-semibold">{de}</b> · {origen.sede} · {origen.anio}
+                    </span>
+                </p>
+            )}
+            {puede && (
+                <>
+                    <button
+                        type="button"
+                        disabled={enviando}
+                        onClick={() => {
+                            setEnviando(true);
+                            revertir(anio, { estudiante_id: estudianteId }, { onFin: () => setEnviando(false) });
+                        }}
+                        className="flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-[12px] border-[1.5px] border-[#D3DDF3] bg-white text-[14px] font-semibold text-[#3E4A68] transition hover:bg-[#F5F7FC] disabled:opacity-60"
+                    >
+                        {enviando ? <LoaderCircle className="size-4 animate-spin" /> : <Undo2 className="size-4" />}
+                        Deshacer promoción
+                    </button>
+                    <Reprobacion
+                        estudianteId={estudianteId}
+                        nombre={nombre}
+                        grado={origen.grado}
+                        anio={origen.anio}
+                        reprobado={origen.reprobado}
+                        promovido
+                        desdeSiguiente
+                    />
+                </>
+            )}
+        </div>
+    );
+}
+
 function BotonPromoverEstudiante({
     enviando,
     onClick,
@@ -612,7 +683,11 @@ function BotonPromoverEstudiante({
     );
 }
 
-/** Marcar que reprobó el año (repite el grado al promover), o quitar esa marca. Pide la razón. */
+/**
+ * Marcar que reprobó el año (repite el grado al promover), o quitar esa marca. Pide la razón.
+ * `desdeSiguiente`: se pide viendo el año planeado (anio + 1), donde ya está promovido; la
+ * promoción se rehace enseguida (repite su grado, o pasa al siguiente) y no hay que volver a promoverlo.
+ */
 function Reprobacion({
     estudianteId,
     nombre,
@@ -620,16 +695,19 @@ function Reprobacion({
     anio,
     reprobado,
     promovido,
+    desdeSiguiente = false,
 }: {
     estudianteId: number;
     nombre: string;
     grado: string;
+    /** El año que reprobó (el que está en curso). */
     anio: number;
     reprobado: boolean;
     promovido: boolean;
+    desdeSiguiente?: boolean;
 }) {
     const [abierto, setAbierto] = useState(false);
-    const form = useForm({ razon: '' });
+    const form = useForm<{ razon: string; anio?: number }>({ razon: '', anio: desdeSiguiente ? anio + 1 : undefined });
 
     const enviar: FormEventHandler = (e) => {
         e.preventDefault();
@@ -662,7 +740,7 @@ function Reprobacion({
                 )}
             >
                 {reprobado ? <Undo2 className="size-4" /> : <RotateCcw className="size-4" />}
-                {reprobado ? 'Quitar reprobación' : 'Reprobó el año (repite el grado)'}
+                {reprobado ? 'Quitar reprobación' : desdeSiguiente ? `Reprobó ${anio} (repite ${grado})` : 'Reprobó el año (repite el grado)'}
             </button>
 
             <Dialog open={abierto} onOpenChange={(v) => !form.processing && setAbierto(v)}>
@@ -670,7 +748,21 @@ function Reprobacion({
                     <DialogHeader>
                         <DialogTitle className="text-xl font-semibold">{reprobado ? 'Quitar reprobación' : 'Reprobó el año'}</DialogTitle>
                         <DialogDescription className="text-[#56627F]">
-                            {reprobado ? (
+                            {desdeSiguiente ? (
+                                reprobado ? (
+                                    <>
+                                        {nombre} ya no repite {grado}: en {anio + 1}{' '}
+                                        <b className="font-semibold text-[#16223F]">pasa al grado siguiente</b>. Su matrícula de {anio + 1} se cambia
+                                        enseguida.
+                                    </>
+                                ) : (
+                                    <>
+                                        {nombre} reprobó {grado} en {anio}: en {anio + 1}{' '}
+                                        <b className="font-semibold text-[#16223F]">repite {grado}</b>, como repitente. Su matrícula de {anio + 1} se
+                                        cambia enseguida.
+                                    </>
+                                )
+                            ) : reprobado ? (
                                 <>
                                     {nombre} ya no repite: al promover pasará al grado siguiente.
                                     {promovido && ` Se quita la matrícula de ${anio + 1} en que repetía; vuelve a promoverlo después.`}

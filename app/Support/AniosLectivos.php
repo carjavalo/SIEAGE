@@ -11,6 +11,13 @@ use Illuminate\Support\Facades\DB;
  */
 final class AniosLectivos
 {
+    /**
+     * Los años en que se trabaja con los estudiantes: el que está en curso y el siguiente
+     * ya planeado (después de promover). En los dos se deshabilita, se cambia de grupo y se
+     * corrige la promoción; los cerrados solo se consultan.
+     */
+    public const ABIERTOS = ['activo', 'planeado'];
+
     /** El año siguiente al que está en curso, exista o no todavía. */
     public static function siguiente(): ?int
     {

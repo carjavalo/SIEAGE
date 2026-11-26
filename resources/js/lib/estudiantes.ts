@@ -176,6 +176,17 @@ export type FichaDetalle = {
         /** "repitente" si reprobó y repite el grado. */
         condicion: string;
     } | null;
+    /**
+     * Viendo el año planeado: la matrícula del año en curso de la que llegó al promover (o en la que
+     * reprobó, si repite). Desde ahí se deshace la promoción o se marca que reprobó. null si no aplica.
+     */
+    origen?: {
+        anio: number;
+        grado: string;
+        grupo: string | null;
+        sede: string;
+        reprobado: boolean;
+    } | null;
     /** La inscripción de la que vino la matrícula actual (para devolverlo a inscritos), si la hay. */
     inscripcion: number | null;
     historia: Matricula[];

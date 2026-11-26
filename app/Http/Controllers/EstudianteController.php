@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\User;
 use App\Support\Alcance;
+use App\Support\AniosLectivos;
 use App\Support\Boletines;
 use App\Support\CambiosFicha;
 use App\Support\Ciclos;
@@ -225,12 +226,15 @@ class EstudianteController extends Controller
     }
 
     /**
-     * Los grupos del año en curso a los que se puede pasar a los marcados en la lista
-     * (cambiar de grupo o ciclo a varios a la vez): los mismos que en la ficha.
+     * Los grupos a los que se puede pasar a los marcados en la lista (cambiar de grupo o ciclo
+     * a varios a la vez): los mismos que en la ficha. Del año que se está viendo (?anio=2027) si
+     * es el que está en curso o el planeado; si no, del año en curso.
      */
-    public function gruposParaCambiar(): JsonResponse
+    public function gruposParaCambiar(Request $request): JsonResponse
     {
-        $anio = DB::table('anios_lectivos')->where('estado', 'activo')->orderByDesc('anio')->value('id');
+        $anio = ($request->integer('anio')
+            ? DB::table('anios_lectivos')->where('anio', $request->integer('anio'))->whereIn('estado', AniosLectivos::ABIERTOS)->value('id')
+            : null) ?? DB::table('anios_lectivos')->where('estado', 'activo')->orderByDesc('anio')->value('id');
 
         return response()->json($anio ? self::gruposDelAnio((int) $anio) : []);
     }
@@ -357,9 +361,25 @@ class EstudianteController extends Controller
             : collect();
 
         // Para cambiar de grupo, ciclo, grado o sede sin devolver a inscritos. Solo cuando la
-        // matrícula actual es del año activo y está activa.
-        $sedes = $actual && $actual->estado === 'activo' && $actual->estado_anio === 'activo'
+        // matrícula actual está activa y es del año en curso o del planeado (después de promover).
+        $sedes = $actual && $actual->estado === 'activo' && in_array($actual->estado_anio, AniosLectivos::ABIERTOS, true)
             ? self::gruposDelAnio((int) $actual->anio_lectivo_id)
+            : null;
+
+        // Viendo el año planeado: de dónde llegó por la promoción (su matrícula del año en curso,
+        // promovida o reprobada). Desde ahí se deshace la promoción o se marca que reprobó.
+        $anterior = $actual?->estado_anio === 'planeado'
+            ? $historia->first(fn ($h) => (int) $h->anio === (int) $actual->anio - 1 && $h->estado_anio === 'activo')
+            : null;
+        $origen = $anterior && (($actual->condicion === 'antiguo' && $anterior->resultado === 'promovido')
+            || ($actual->condicion === 'repitente' && $anterior->resultado === 'reprobado'))
+            ? [
+                'anio' => (int) $anterior->anio,
+                'grado' => $anterior->grado,
+                'grupo' => $anterior->grupo,
+                'sede' => $anterior->sede,
+                'reprobado' => $anterior->resultado === 'reprobado',
+            ]
             : null;
 
         return [
@@ -377,6 +397,8 @@ class EstudianteController extends Controller
             'novedades' => $novedades,
             // Matrícula del año siguiente, si ya fue promovido.
             'promocion' => $promocion,
+            // Viendo el año planeado: la matrícula del año en curso de la que llegó al promover.
+            'origen' => $origen,
             // Si la matrícula vino de una inscripción: se puede devolver a inscritos.
             'inscripcion' => $actual && request()->user()->can('matricular')
                 ? DB::table('solicitudes_inscripcion')->where('matricula_id', $actual->id)->where('estado', 'aprobada')->value('id')

@@ -102,6 +102,10 @@ export default function Estudiantes({
     // Promover: solo desde el año en curso y con permiso.
     const { auth } = usePage<SharedData>().props;
     const anioEnCurso = anios.find((a) => a.estado === 'activo')?.anio ?? null;
+    // El año siguiente, ya planeado (después de promover): en él también se trabaja (deshabilitar,
+    // cambiar de grupo, corregir la promoción), aunque desde él no se promueve.
+    const anioPlaneado = anios.find((a) => a.anio === anio)?.estado === 'planeado';
+    const anioAbierto = anio === anioEnCurso || anioPlaneado;
     // En la sabatina no: se promueve (y se deshace) desde el grado de cada ciclo, que pasa al ciclo siguiente.
     const promueve = puedePromover(auth) && anio === anioEnCurso && !sabatina.elegida;
     // Deshacer promoción: desde el año en curso (grado de origen) o desde el año siguiente (grado destino).
@@ -124,9 +128,10 @@ export default function Estudiantes({
     );
     const total = useMemo(() => delAlcance.filter((e) => cumpleEstado(e.estado, estado)).length, [delAlcance, estado]);
 
-    // Marcar varios en la lista para promoverlos o cambiarlos de grupo a la vez (solo en el año en curso).
+    // Marcar varios en la lista para promoverlos (solo en el año en curso) o cambiarlos de grupo a la vez
+    // (también en el planeado).
     const marcaPromover = puedePromover(auth) && anio === anioEnCurso;
-    const marcaCambiar = auth.puedeEditarDatos && anio === anioEnCurso;
+    const marcaCambiar = auth.puedeEditarDatos && anioAbierto;
     const [marcados, setMarcados] = useState<ReadonlySet<number>>(() => new Set());
     // Otro grado, año, sede o la sabatina: se empieza sin marcas.
     useEffect(() => setMarcados(new Set()), [anio, gradoId, sede, sabatina.elegida]);
@@ -363,7 +368,7 @@ export default function Estudiantes({
                     panel={ficha.panel}
                     onCerrar={ficha.cerrar}
                     onMover={ficha.mover}
-                    anioEnCurso={anio === anioEnCurso ? anio : null}
+                    anioAbierto={anioAbierto ? { anio, planeado: anioPlaneado } : null}
                     grados={grados}
                 />
             </div>

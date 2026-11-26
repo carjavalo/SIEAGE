@@ -9,11 +9,22 @@ import { sileo } from 'sileo';
 type Marcados = Partial<Record<string, EstadoDocumento>>;
 
 /**
- * Los documentos de matrícula del estudiante (los de su matrícula actual). Aquí
- * se ve cuáles faltan y se marcan cuando el acudiente los traiga. Si vino de una
- * inscripción, también quedan marcados allá.
+ * Los documentos de matrícula del estudiante (los de su matrícula actual: la del año que se
+ * ve, también el planeado). Aquí se ve cuáles faltan y se marcan cuando el acudiente los
+ * traiga. Si vino de una inscripción, también quedan marcados allá.
  */
-export function DocumentosEstudiante({ estudianteId, documentos: d, editable }: { estudianteId: number; documentos: Datos; editable: boolean }) {
+export function DocumentosEstudiante({
+    estudianteId,
+    matriculaId,
+    documentos: d,
+    editable,
+}: {
+    estudianteId: number;
+    /** La matrícula de la que son (se guardan en esa, no en la del año más reciente). */
+    matriculaId?: number;
+    documentos: Datos;
+    editable: boolean;
+}) {
     const inicial = Object.fromEntries(d.lista.filter((r) => r.estado).map((r) => [r.clave, r.estado])) as Marcados;
     const form = useForm<{ documentos: Marcados }>({ documentos: inicial });
 
@@ -25,7 +36,8 @@ export function DocumentosEstudiante({ estudianteId, documentos: d, editable }: 
         form.setData('documentos', siguiente);
     };
 
-    const guardar = () =>
+    const guardar = () => {
+        form.transform((datos) => ({ ...datos, ...(matriculaId ? { matricula_id: matriculaId } : {}) }));
         form.put(`/estudiantes/${estudianteId}/documentos`, {
             preserveScroll: true,
             preserveState: true,
@@ -39,6 +51,7 @@ export function DocumentosEstudiante({ estudianteId, documentos: d, editable }: 
             },
             onError: () => sileo.warning({ title: 'No se pudieron guardar', description: 'Inténtalo de nuevo.' }),
         });
+    };
 
     return (
         <div>

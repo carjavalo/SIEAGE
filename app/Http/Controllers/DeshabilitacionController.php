@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Support\Alcance;
+use App\Support\AniosLectivos;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -14,6 +15,9 @@ use Illuminate\Validation\ValidationException;
  * Deshabilitar a un estudiante en el año en curso (perdió el año, se retiró,
  * fue trasladado u otro motivo) y volver a habilitarlo si fue un error. Cada
  * cambio queda en novedades_matricula con su razón y quién lo hizo.
+ *
+ * También en el año planeado (?anio=2027, después de promover): así la secretaría
+ * deshabilita a quienes no continúan el año siguiente sin tocar el que está en curso.
  *
  * Sea cual sea el motivo, la matrícula queda «retirado» con la fecha del retiro:
  * así cuenta como retirado en todas partes (la lista, el informe y la «R» del
@@ -47,11 +51,16 @@ class DeshabilitacionController extends Controller
             'motivo' => ['required', Rule::in(array_keys(self::MOTIVOS))],
             'razon' => ['required', 'string', 'min:5', 'max:500'],
             'fecha' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
+            'anio' => ['nullable', 'integer'],
         ], self::MENSAJES);
 
-        $matricula = $this->matriculaEnCurso($estudiante);
+        $matricula = $this->matricula($estudiante, $datos['anio'] ?? null);
         if ($matricula->estado !== 'activo') {
-            throw ValidationException::withMessages(['razon' => 'El estudiante ya no está activo este año.']);
+            throw ValidationException::withMessages(['razon' => "El estudiante ya no está activo en {$matricula->anio}."]);
+        }
+        // El año planeado todavía no empieza: no se pierde. Se marca en el año en curso.
+        if ($matricula->estado_anio === 'planeado' && $datos['motivo'] === 'perdio') {
+            throw ValidationException::withMessages(['motivo' => 'Que perdió el año se marca en '.($matricula->anio - 1).": {$matricula->anio} todavía no empieza."]);
         }
 
         $estado = 'retirado';
@@ -70,10 +79,11 @@ class DeshabilitacionController extends Controller
             ]);
             $this->anotar($request, $matricula, 'deshabilitada', $estado, $razon, $datos['fecha']);
 
-            // Si ya lo habían promovido al año siguiente, esa matrícula planeada sobra.
+            // Si ya lo habían promovido al año siguiente, esa matrícula planeada sobra
+            // (deshabilitado en el año planeado, no hay otra después).
             return DB::table('matriculas')
                 ->where('estudiante_id', $matricula->estudiante_id)
-                ->whereIn('anio_lectivo_id', DB::table('anios_lectivos')->where('estado', 'planeado')->select('id'))
+                ->whereIn('anio_lectivo_id', DB::table('anios_lectivos')->where('estado', 'planeado')->where('anio', '>', $matricula->anio)->select('id'))
                 ->delete();
         });
 
@@ -91,9 +101,10 @@ class DeshabilitacionController extends Controller
     {
         $datos = $request->validate([
             'razon' => ['required', 'string', 'min:5', 'max:500'],
+            'anio' => ['nullable', 'integer'],
         ], self::MENSAJES);
 
-        $matricula = $this->matriculaEnCurso($estudiante);
+        $matricula = $this->matricula($estudiante, $datos['anio'] ?? null);
         if (in_array($matricula->estado, ['activo', 'graduado'], true)) {
             throw ValidationException::withMessages(['razon' => 'El estudiante no está deshabilitado.']);
         }
@@ -114,19 +125,27 @@ class DeshabilitacionController extends Controller
         return back()->with('success', 'Estudiante habilitado de nuevo.');
     }
 
-    /** La matrícula del estudiante en el año lectivo en curso. */
-    private function matriculaEnCurso(int $estudiante): object
+    /**
+     * La matrícula del estudiante en el año pedido, si es el que está en curso o el planeado;
+     * sin año, la del año en curso.
+     */
+    private function matricula(int $estudiante, ?int $anio): object
     {
         $matricula = DB::table('matriculas as m')
             ->join('anios_lectivos as al', 'al.id', '=', 'm.anio_lectivo_id')
-            ->where('al.estado', 'activo')
+            ->when($anio,
+                fn ($q) => $q->where('al.anio', $anio)->whereIn('al.estado', AniosLectivos::ABIERTOS),
+                fn ($q) => $q->where('al.estado', 'activo'))
             ->where('m.estudiante_id', $estudiante)
             ->tap(fn ($q) => Alcance::filtrar($q, request()->user(), 'm.sede_id', 'm.grado_id'))
-            ->first(['m.id', 'm.estudiante_id', 'm.estado']);
+            ->first(['m.id', 'm.estudiante_id', 'm.estado', 'al.anio', 'al.estado as estado_anio']);
 
         if (! $matricula) {
-            throw ValidationException::withMessages(['razon' => 'El estudiante no tiene matrícula en el año en curso.']);
+            throw ValidationException::withMessages(['razon' => $anio
+                ? "El estudiante no tiene matrícula en {$anio}, o ese año ya cerró."
+                : 'El estudiante no tiene matrícula en el año en curso.']);
         }
+        $matricula->anio = (int) $matricula->anio;
 
         return $matricula;
     }

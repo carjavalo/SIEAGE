@@ -9,7 +9,7 @@ import { ArrowUpRight, LoaderCircle, TrendingUp, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { sileo } from 'sileo';
 
-/** Un grupo del año en curso al que se puede pasar a los marcados (EstudianteController::gruposParaCambiar). */
+/** Un grupo del año que se ve (en curso o planeado) al que se puede pasar a los marcados (EstudianteController::gruposParaCambiar). */
 type GrupoCambio = { id: number; codigo: string; grado_id: number; grado: string; grado_numero: number; ciclo: boolean };
 type SedeCambio = { id: number; codigo: string; nombre: string; grupos: GrupoCambio[] };
 
@@ -161,6 +161,7 @@ export function BarraSeleccion({
                     {accion?.tipo === 'cambiar' && (
                         <CambiarMarcados
                             key={accion.vez}
+                            anio={anio}
                             marcados={accion.marcados}
                             enviando={ocupado}
                             onEnviando={setOcupado}
@@ -254,7 +255,7 @@ function PromoverMarcados({
     );
 }
 
-function CambiarMarcados({ marcados, enviando, onEnviando, onListo, onCancelar }: PropsAccion) {
+function CambiarMarcados({ anio, marcados, enviando, onEnviando, onListo, onCancelar }: PropsAccion & { anio: number }) {
     const [sedes, setSedes] = useState<SedeCambio[] | null>(null);
     const [errorCarga, setErrorCarga] = useState(false);
     const [sedeId, setSedeId] = useState('');
@@ -266,14 +267,15 @@ function CambiarMarcados({ marcados, enviando, onEnviando, onListo, onCancelar }
 
     useEffect(() => {
         let vivo = true;
-        fetch('/estudiantes/grupos-para-cambiar', { headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' } })
+        // Los grupos del año que se ve: en el planeado, los de ese año.
+        fetch(`/estudiantes/grupos-para-cambiar?anio=${anio}`, { headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' } })
             .then((r) => (r.ok ? r.json() : Promise.reject(r)))
             .then((datos: SedeCambio[]) => vivo && setSedes(datos))
             .catch(() => vivo && setErrorCarga(true));
         return () => {
             vivo = false;
         };
-    }, []);
+    }, [anio]);
 
     const grupos = (sedes ?? [])
         .filter((s) => !sedeId || String(s.id) === sedeId)

@@ -4,7 +4,7 @@ import { DocumentosEstudiante } from '@/components/estudiantes/documentos';
 import { AgregarAcudiente, EditarAcudiente, EditarEstudiante } from '@/components/estudiantes/editar-datos';
 import { EditarModalidad } from '@/components/estudiantes/editar-modalidad';
 import { Marca, PuntoSede, iniciales, sedeInfo, textoSituacion } from '@/components/estudiantes/etiquetas';
-import { PromocionEstudiante, puedePromover } from '@/components/estudiantes/promocion';
+import { OrigenPromocion, PromocionEstudiante, puedePromover } from '@/components/estudiantes/promocion';
 import { CambiarGrupo } from '@/components/estudiantes/cambiar-grupo';
 import { Bloque, ContenidoFicha, PanelFicha, Sep, TarjetaContacto } from '@/components/ficha';
 import { DevolverAInscritos } from '@/components/inscritos/devolver';
@@ -25,8 +25,12 @@ type Props = {
     panel: RefObject<HTMLElement | null>;
     onCerrar: () => void;
     onMover: (paso: 1 | -1) => void;
-    /** Año que se está viendo, si es el año en curso (desde él se promueve y se deshabilita). */
-    anioEnCurso?: number | null;
+    /**
+     * Año que se está viendo, si se trabaja en él: el año en curso (desde él se promueve) o el
+     * planeado que le sigue (después de promover). En los dos se deshabilita, se cambia de grupo y
+     * se corrige la promoción. null en un año cerrado: la ficha solo se consulta.
+     */
+    anioAbierto?: { anio: number; planeado: boolean } | null;
     grados?: Grado[];
 };
 
@@ -40,10 +44,14 @@ export function FichaEstudiante({ ficha, abierta, panel, ...resto }: Props) {
 }
 
 function Contenido({ ficha, ...resto }: Omit<Props, 'ficha' | 'abierta' | 'panel'> & { ficha: FichaDetalle }) {
-    const { anioEnCurso, grados = [], ...demas } = resto;
+    const { anioAbierto, grados = [], ...demas } = resto;
     const { estudiante: e, actual: m, historia, acudientes } = ficha;
     const { auth } = usePage<SharedData>().props;
-    const enCurso = !!m && anioEnCurso === m.anio;
+    // Su matrícula es la del año que se ve y en ese año se trabaja (en curso o planeado).
+    const abierto = !!m && anioAbierto?.anio === m.anio;
+    const planeado = abierto && !!anioAbierto?.planeado;
+    // Desde el año en curso (no el planeado) se promueve al siguiente.
+    const enCurso = abierto && !planeado;
     // Los datos de la persona no son de un año: se corrigen desde cualquiera.
     const editable = auth.puedeEditarDatos;
     const anios = edad(e.fecha_nacimiento);
@@ -179,18 +187,25 @@ function Contenido({ ficha, ...resto }: Omit<Props, 'ficha' | 'abierta' | 'panel
 
                 {ficha.documentos && (
                     <Bloque titulo="Documentos de matrícula">
-                        <DocumentosEstudiante estudianteId={e.id} documentos={ficha.documentos} editable={editable} />
+                        <DocumentosEstudiante estudianteId={e.id} matriculaId={m?.id} documentos={ficha.documentos} editable={editable} />
                     </Bloque>
                 )}
 
-                {m && enCurso && (puedeDeshabilitar(auth) || ficha.novedades.length > 0 || ficha.inscripcion) && (
+                {m && abierto && (puedeDeshabilitar(auth) || ficha.novedades.length > 0 || ficha.inscripcion) && (
                     <Bloque titulo={`Estado en ${m.anio}`}>
-                        <EstadoMatricula estudianteId={e.id} nombre={e.nombre_completo} estado={m.estado} novedades={ficha.novedades} />
+                        <EstadoMatricula
+                            estudianteId={e.id}
+                            nombre={e.nombre_completo}
+                            estado={m.estado}
+                            novedades={ficha.novedades}
+                            anio={m.anio}
+                            planeado={planeado}
+                        />
                         {ficha.inscripcion && <DevolverAInscritos solicitudId={ficha.inscripcion} nombre={e.nombre_completo} className="mt-2" />}
                     </Bloque>
                 )}
 
-                {m && enCurso && m.estado === 'activo' && editable && ficha.sedes && ficha.sedes.length > 0 && (
+                {m && abierto && m.estado === 'activo' && editable && ficha.sedes && ficha.sedes.length > 0 && (
                     <Bloque titulo="Cambiar de grupo, grado o sede">
                         <CambiarGrupo
                             estudianteId={e.id}
@@ -199,6 +214,19 @@ function Contenido({ ficha, ...resto }: Omit<Props, 'ficha' | 'abierta' | 'panel
                             sedeActual={m.sede}
                             grupos={ficha.sedes.flatMap((s) => s.grupos.map((g) => ({ ...g, sede: s.codigo, sede_id: s.id })))}
                             gradoActual={m.grado_id}
+                        />
+                    </Bloque>
+                )}
+
+                {/* Viendo el año planeado: de dónde llegó al promover; ahí se deshace o se marca que reprobó. */}
+                {m && planeado && ficha.origen && (
+                    <Bloque titulo={`Viene de ${ficha.origen.anio}`}>
+                        <OrigenPromocion
+                            anio={m.anio}
+                            estudianteId={e.id}
+                            nombre={e.nombre_completo}
+                            origen={ficha.origen}
+                            activo={m.estado === 'activo'}
                         />
                     </Bloque>
                 )}

@@ -16,7 +16,7 @@ const MOTIVOS = [
 
 export type Novedad = {
     id: number;
-    tipo: 'deshabilitada' | 'habilitada' | 'reprobada' | 'reprobacion_quitada';
+    tipo: 'deshabilitada' | 'habilitada' | 'reprobada' | 'reprobacion_quitada' | 'cambio_grupo';
     estado_nuevo: string;
     razon: string;
     fecha: string;
@@ -68,10 +68,19 @@ export function Razon({
     );
 }
 
-/** Botón y modal para deshabilitar al estudiante en el año en curso: motivo, razón y fecha. */
-export function DeshabilitarEstudiante({ estudianteId, nombre }: { estudianteId: number; nombre: string }) {
+/** El año de la matrícula que se cambia: el que está en curso o el planeado (después de promover). */
+type AnioMatricula = {
+    anio: number;
+    /** Es el año siguiente, todavía planeado: no ha empezado. */
+    planeado?: boolean;
+};
+
+/** Botón y modal para deshabilitar al estudiante en el año que se ve (en curso o planeado): motivo, razón y fecha. */
+export function DeshabilitarEstudiante({ estudianteId, nombre, anio, planeado = false }: { estudianteId: number; nombre: string } & AnioMatricula) {
     const [abierto, setAbierto] = useState(false);
-    const form = useForm({ motivo: '' as (typeof MOTIVOS)[number]['valor'] | '', razon: '', fecha: hoy() });
+    const form = useForm({ motivo: '' as (typeof MOTIVOS)[number]['valor'] | '', razon: '', fecha: hoy(), anio });
+    // El año planeado todavía no empieza: «Perdió el año» se marca en el año en curso.
+    const motivos = planeado ? MOTIVOS.filter((m) => m.valor !== 'perdio') : MOTIVOS;
 
     const abrir = () => {
         form.reset();
@@ -109,8 +118,17 @@ export function DeshabilitarEstudiante({ estudianteId, nombre }: { estudianteId:
                     <DialogHeader>
                         <DialogTitle className="text-xl font-semibold">Deshabilitar estudiante</DialogTitle>
                         <DialogDescription className="text-[#56627F]">
-                            {nombre} quedará como <b className="font-semibold text-[#16223F]">retirado</b> desde la fecha que indiques y no se
-                            promoverá. Puedes volver a habilitarlo si fue un error.
+                            {planeado ? (
+                                <>
+                                    {nombre} quedará como <b className="font-semibold text-[#16223F]">retirado en {anio}</b>: no continúa el año
+                                    siguiente. Su matrícula de {anio - 1} no cambia. Puedes volver a habilitarlo si fue un error.
+                                </>
+                            ) : (
+                                <>
+                                    {nombre} quedará como <b className="font-semibold text-[#16223F]">retirado</b> desde la fecha que indiques y no se
+                                    promoverá. Puedes volver a habilitarlo si fue un error.
+                                </>
+                            )}
                         </DialogDescription>
                     </DialogHeader>
 
@@ -118,7 +136,7 @@ export function DeshabilitarEstudiante({ estudianteId, nombre }: { estudianteId:
                         <fieldset>
                             <legend className="mb-1.5 text-[13px] font-medium text-[#3E4A68]">Motivo</legend>
                             <div className="grid gap-2 sm:grid-cols-2">
-                                {MOTIVOS.map((m) => (
+                                {motivos.map((m) => (
                                     <label
                                         key={m.valor}
                                         className={cn(
@@ -186,9 +204,9 @@ export function DeshabilitarEstudiante({ estudianteId, nombre }: { estudianteId:
 }
 
 /** Volver a activar a un estudiante deshabilitado por error; también pide la razón. */
-export function HabilitarEstudiante({ estudianteId, nombre }: { estudianteId: number; nombre: string }) {
+export function HabilitarEstudiante({ estudianteId, nombre, anio }: { estudianteId: number; nombre: string } & AnioMatricula) {
     const [abierto, setAbierto] = useState(false);
-    const form = useForm({ razon: '' });
+    const form = useForm({ razon: '', anio });
 
     const enviar: FormEventHandler = (e) => {
         e.preventDefault();
@@ -222,7 +240,9 @@ export function HabilitarEstudiante({ estudianteId, nombre }: { estudianteId: nu
                 <DialogContent className={dialogo}>
                     <DialogHeader>
                         <DialogTitle className="text-xl font-semibold">Habilitar de nuevo</DialogTitle>
-                        <DialogDescription className="text-[#56627F]">{nombre} volverá a estar activo este año.</DialogDescription>
+                        <DialogDescription className="text-[#56627F]">
+                            {nombre} volverá a estar activo en {anio}.
+                        </DialogDescription>
                     </DialogHeader>
                     <form onSubmit={enviar} className="flex flex-col gap-4">
                         <Razon
@@ -256,6 +276,7 @@ const ETIQUETAS: Record<Novedad['tipo'], string> = {
     habilitada: 'Habilitado de nuevo',
     reprobada: 'Reprobó el año (repite el grado)',
     reprobacion_quitada: 'Se quitó la reprobación',
+    cambio_grupo: 'Cambió de grupo',
 };
 
 /** Historial de la matrícula: deshabilitaciones, habilitaciones y reprobaciones, con quién y por qué. */
@@ -285,24 +306,26 @@ export function Novedades({ novedades }: { novedades: Novedad[] }) {
     );
 }
 
-/** Acciones de estado en la ficha: deshabilitar o habilitar, según cómo esté. */
+/** Acciones de estado en la ficha: deshabilitar o habilitar, según cómo esté (en el año en curso o el planeado). */
 export function EstadoMatricula({
     estudianteId,
     nombre,
     estado,
     novedades,
+    anio,
+    planeado = false,
 }: {
     estudianteId: number;
     nombre: string;
     estado: string;
     novedades: Novedad[];
-}) {
+} & AnioMatricula) {
     const { auth } = usePage<SharedData>().props;
     const puede = puedeDeshabilitar(auth);
     return (
         <>
-            {puede && estado === 'activo' && <DeshabilitarEstudiante estudianteId={estudianteId} nombre={nombre} />}
-            {puede && !['activo', 'graduado'].includes(estado) && <HabilitarEstudiante estudianteId={estudianteId} nombre={nombre} />}
+            {puede && estado === 'activo' && <DeshabilitarEstudiante estudianteId={estudianteId} nombre={nombre} anio={anio} planeado={planeado} />}
+            {puede && !['activo', 'graduado'].includes(estado) && <HabilitarEstudiante estudianteId={estudianteId} nombre={nombre} anio={anio} />}
             <Novedades novedades={novedades} />
         </>
     );
