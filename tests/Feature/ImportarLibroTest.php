@@ -192,4 +192,23 @@ class ImportarLibroTest extends TestCase
         $this->assertSame('IV', Ciclos::siguiente('III'));
         $this->assertNull(Ciclos::siguiente('VI'));
     }
+
+    public function test_el_libro_con_la_hoja_sin_grupo_se_reimporta_sin_duplicar_ni_crear_grupos()
+    {
+        // Uno de quinto de Rafael Pombo pasa a sexto de Los Farallones en 2027, sin grupo.
+        $this->crearGruposDelSiguiente(2026, [6]);
+        $m = DB::table('matriculas as m')->join('sedes as s', 's.id', '=', 'm.sede_id')->join('grados as g', 'g.id', '=', 'm.grado_id')
+            ->where('m.anio_lectivo_id', DB::table('anios_lectivos')->where('anio', 2026)->value('id'))->where('g.numero', 5)
+            ->where('m.estado', 'activo')->where('s.codigo', 'RP')->first(['m.estudiante_id']);
+        $this->actingAs(User::first())->post('/promociones', ['anio' => 2026, 'estudiante_id' => $m->estudiante_id])->assertSessionHasNoErrors();
+
+        [$exportado] = LibroMatriculaSede::generar(2027, 'LF');
+        $this->assertContains('6° SIN GRUPO', $exportado->getSheetNames());
+        [$matriculas, $grupos] = [DB::table('matriculas')->count(), DB::table('grupos')->count()];
+
+        $this->subir($this->archivo($exportado, 'LOS FARALLONES-2027.xlsx'), 'matricula')
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('importacion', fn ($r) => $r['matriculas'] === 0 && $r['yaMatriculados'] === 1 && $r['errores'] === []);
+        $this->assertSame([$matriculas, $grupos], [DB::table('matriculas')->count(), DB::table('grupos')->count()]);
+    }
 }

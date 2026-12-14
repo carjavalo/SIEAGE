@@ -130,33 +130,47 @@ class ConstanciasTest extends TestCase
         $this->assertSame('inscripcion@correo.com', $correo());
     }
 
-    public function test_en_el_anio_planeado_sexto_va_sin_grupo_ni_jornada_y_decimo_sin_tecnica()
+    public function test_en_el_anio_planeado_por_asignar_sale_solo_si_aun_falta()
     {
         $this->seed(DatosInicialesSeeder::class);
         $anio = $this->anioActivo();
         $planeado = DB::table('anios_lectivos')->insertGetId(['anio' => $anio->anio + 1, 'estado' => 'planeado']);
-        $ficha = function (int $numero) use ($anio, $planeado) {
+        $grado = fn (int $numero) => DB::table('grados')->where('numero', $numero)->value('id');
+        // La constancia del año planeado de un activo del grado anterior (el n-ésimo), ya en $numero con $datos.
+        $constancia = function (int $numero, int $cual, array $datos) use ($anio, $planeado, $grado) {
             $m = (array) DB::table('matriculas')->where('anio_lectivo_id', $anio->id)->where('estado', 'activo')
-                ->where('grado_id', DB::table('grados')->where('numero', $numero - 1)->value('id'))->first();
+                ->where('grado_id', $grado($numero - 1))->orderBy('id')->skip($cual)->first();
             $estudiante = $m['estudiante_id'];
             unset($m['id']);
-            // Promovido con grupo, jornada y técnica ya puestos: igual no deben salir.
-            DB::table('matriculas')->insert([...$m, 'anio_lectivo_id' => $planeado, 'grado_id' => DB::table('grados')->where('numero', $numero)->value('id'),
-                'jornada' => 'Mañana', 'modalidad_id' => DB::table('modalidades')->value('id')]);
+            DB::table('matriculas')->insert([...$m, 'anio_lectivo_id' => $planeado, 'grado_id' => $grado($numero), 'grupo_id' => null,
+                'jornada' => null, 'modalidad_id' => null, ...$datos]);
 
             return $this->actingAs(User::first())->get("/estudiantes/{$estudiante}/constancia?anio=".($anio->anio + 1))
                 ->viewData('page')['props']['constancias'][0]['estudiante'];
         };
 
-        $sexto = $ficha(6);
+        // 6.º recién promovido (sin grupo ni jornada): «Por asignar».
+        $sexto = $constancia(6, 0, []);
         $this->assertSame(['Por asignar', 'Por asignar'], [$sexto['grupo'], $sexto['jornada']]);
-        $decimo = $ficha(10);
-        $this->assertSame('Por asignar', $decimo['modalidad']);
-        $this->assertSame('Mañana', $decimo['jornada'], 'en 10.º la jornada sí va');
+
+        // Ya pasado a un grupo de sexto del año planeado: su grupo y la jornada del grupo.
+        $sede = DB::table('sedes')->where('codigo', 'LF')->value('id');
+        $grupo = DB::table('grupos')->insertGetId(['anio_lectivo_id' => $planeado, 'sede_id' => $sede, 'grado_id' => $grado(6), 'numero' => 9,
+            'codigo' => '6-9', 'jornada' => 'Tarde', 'cupos_proyectados' => 35]);
+        $conGrupo = $constancia(6, 1, ['grupo_id' => $grupo, 'sede_id' => $sede]);
+        $this->assertSame(['6-9', 'Tarde'], [$conGrupo['grupo'], $conGrupo['jornada']]);
+
+        // 10.º: sin técnica, «Por asignar»; con la técnica ya asignada, su nombre. La jornada va siempre.
+        $decimo = $constancia(10, 0, ['jornada' => 'Mañana']);
+        $this->assertSame(['Por asignar', 'Mañana'], [$decimo['modalidad'], $decimo['jornada']]);
+        $tecnica = DB::table('modalidades')->first(['id', 'nombre']);
+        $this->assertSame($tecnica->nombre, $constancia(10, 1, ['jornada' => 'Mañana', 'modalidad_id' => $tecnica->id])['modalidad']);
+        // El Ciclo V (sabatino) no lleva técnica: no queda «por asignar».
+        $this->assertNull($constancia(10, 2, ['jornada' => 'Sabatina'])['modalidad']);
 
         // En el año en curso, todo como está.
         $m = DB::table('matriculas')->where('anio_lectivo_id', $anio->id)->where('estado', 'activo')
-            ->where('grado_id', DB::table('grados')->where('numero', 6)->value('id'))->whereNotNull('grupo_id')->first();
+            ->where('grado_id', $grado(6))->whereNotNull('grupo_id')->first();
         $actual = $this->actingAs(User::first())->get("/estudiantes/{$m->estudiante_id}/constancia")->viewData('page')['props']['constancias'][0]['estudiante'];
         $this->assertNotSame('Por asignar', $actual['grupo']);
     }
@@ -236,14 +250,25 @@ class ConstanciasTest extends TestCase
             ->where('grado_id', DB::table('grados')->where('numero', 5)->value('id'))->first();
         $estudiante = $m['estudiante_id'];
         unset($m['id']);
-        DB::table('matriculas')->insert([...$m, 'anio_lectivo_id' => $planeado, 'grado_id' => DB::table('grados')->where('numero', 6)->value('id'), 'jornada' => 'Mañana']);
+        // Recién promovido a sexto: sin grupo ni jornada.
+        DB::table('matriculas')->insert([...$m, 'anio_lectivo_id' => $planeado, 'grado_id' => DB::table('grados')->where('numero', 6)->value('id'),
+            'grupo_id' => null, 'jornada' => null]);
         DB::table('estudiantes')->where('id', $estudiante)->update(['correo' => null]);
 
+        // Grupo y jornada van sin valor (null) y la ficha dice qué falta: así ningún campo editable recibe el texto.
         $this->actingAs(User::first())->get("/estudiantes/{$estudiante}?anio=".($anio->anio + 1))
             ->assertInertia(fn (Assert $page) => $page
                 ->where('actual.anio', $anio->anio + 1)
-                ->where('actual.grupo', 'Por asignar')
-                ->where('actual.jornada', 'Por asignar'));
+                ->where('actual.grupo', null)
+                ->where('actual.jornada', null)
+                ->where('actual.por_asignar', ['grupo' => true, 'jornada' => true, 'tecnica' => false]));
+
+        // Ya con la jornada puesta, esa deja de faltar.
+        DB::table('matriculas')->where('estudiante_id', $estudiante)->where('anio_lectivo_id', $planeado)->update(['jornada' => 'Mañana']);
+        $this->actingAs(User::first())->get("/estudiantes/{$estudiante}?anio=".($anio->anio + 1))
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('actual.jornada', 'Mañana')
+                ->where('actual.por_asignar', ['grupo' => true, 'jornada' => false, 'tecnica' => false]));
     }
 
     public function test_las_fichas_de_un_grupo_van_del_001_al_total_de_activos_en_orden_alfabetico()

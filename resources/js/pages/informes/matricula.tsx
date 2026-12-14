@@ -18,7 +18,7 @@ type Pieza = { clave: string; contenido: ReactNode; sinMarco?: boolean };
  * abre el cuadro de impresión del navegador, donde se elige «Guardar como PDF»;
  * al imprimir solo salen las hojas (ver @page informe en app.css).
  */
-export default function InformeMatricula(informe: Informe) {
+export default function InformeMatricula({ libroSedes, ...informe }: Informe & { libroSedes: string[] }) {
     const hojas = useMemo(() => armar(informe), [informe]);
     const { anio, anios, totales, corte, institucion, sedes, filtro, opciones } = informe;
     const alcance = alcanceInforme(filtro);
@@ -48,7 +48,7 @@ export default function InformeMatricula(informe: Informe) {
                             {hojas.length} hojas · {cifra(totales.activos)} estudiantes · corte {fechaCorta(corte)}
                         </>
                     }
-                    acciones={<ExportarExcel anio={anio} sedes={sedes} />}
+                    acciones={<ExportarExcel anio={anio} sedes={sedes} libro={libroSedes} />}
                 />
 
                 <main className="flex flex-col items-center gap-6 overflow-x-auto px-4 py-8 print:block print:overflow-visible print:p-0">

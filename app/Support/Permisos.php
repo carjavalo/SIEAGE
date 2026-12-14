@@ -28,6 +28,7 @@ final class Permisos
         'Inscritos' => [
             'ver-inscritos' => ['Ver inscritos', 'Las inscripciones que llegan del formulario.'],
             'matricular' => ['Matricular', 'Revisar padres y documentos, elegir grupo y matricular.'],
+            'exportar-inscritos' => ['Descargar inscritos en Excel', 'El Excel de inscritos con todo lo del formulario: salud (EPS, SISBÉN, discapacidad), residencia, acudiente, madre y padre.'],
         ],
         'Notas y boletines' => [
             'escribir-boletines' => ['Poner notas de transición', 'Escribir la valoración de cada niño en su boletín, copiarla a otros e imprimir los boletines.'],
@@ -64,6 +65,7 @@ final class Permisos
         'constancias' => 'ver-estudiantes',
         'actas-grado' => 'ver-estudiantes',
         'matricular' => 'ver-inscritos',
+        'exportar-inscritos' => 'ver-inscritos',
         'configurar-boletines' => 'escribir-boletines',
         'gestionar-sedes' => 'ver-sedes',
     ];

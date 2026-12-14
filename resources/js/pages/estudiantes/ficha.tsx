@@ -1,7 +1,8 @@
 import { AgregarAcudiente, EditarAcudiente, EditarEstudiante } from '@/components/estudiantes/editar-datos';
+import { EditarModalidad } from '@/components/estudiantes/editar-modalidad';
 import { Condicion, Estado, Sede, iniciales } from '@/components/estudiantes/etiquetas';
 import PanelLayout from '@/layouts/panel-layout';
-import { type FichaDetalle, parentescoDe, telefono, textoSisben } from '@/lib/estudiantes';
+import { type FichaDetalle, llevaTecnica, oPorAsignar, parentescoDe, telefono, textoSisben } from '@/lib/estudiantes';
 import { puede } from '@/lib/permisos';
 import { cn } from '@/lib/utils';
 import { type SharedData } from '@/types';
@@ -73,7 +74,7 @@ function Dato({ etiqueta, children }: { etiqueta: string; children: ReactNode })
 
 const sisben = textoSisben;
 
-export default function Ficha({ estudiante, actual, historia, acudientes, boletines, boletin, parentescos, institucion }: Props) {
+export default function Ficha({ estudiante, actual, historia, acudientes, boletines, boletin, parentescos, modalidades, institucion }: Props) {
     const { auth } = usePage<SharedData>().props;
     const editable = auth.puedeEditarDatos;
     const anios = edad(estudiante.fecha_nacimiento);
@@ -103,7 +104,7 @@ export default function Ficha({ estudiante, actual, historia, acudientes, boleti
             <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
                 <Link href={volver} className="flex items-center gap-2 text-sm font-medium text-[#56627F] hover:text-[#1E3A7B]">
                     <ArrowLeft className="size-4" />
-                    {actual ? `${actual.grado} · ${actual.grupo ?? 'sin grupo'}` : 'Estudiantes'}
+                    {actual ? `${actual.grado} · ${actual.grupo ?? (actual.por_asignar?.grupo ? 'grupo por asignar' : 'sin grupo')}` : 'Estudiantes'}
                 </Link>
                 <div className="flex items-center gap-2">
                     {editable && <EditarEstudiante estudiante={estudiante} variante="boton" />}
@@ -165,10 +166,10 @@ export default function Ficha({ estudiante, actual, historia, acudientes, boleti
                         {actual ? (
                             <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 print:grid-cols-4 print:gap-y-2">
                                 <Dato etiqueta="Grado">{actual.grado}</Dato>
-                                <Dato etiqueta="Grupo">{actual.grupo}</Dato>
+                                <Dato etiqueta="Grupo">{oPorAsignar(actual.grupo, actual.por_asignar?.grupo)}</Dato>
                                 <Dato etiqueta="Sede">{actual.sede}</Dato>
-                                <Dato etiqueta="Jornada">{actual.jornada}</Dato>
-                                <Dato etiqueta="Modalidad">{actual.modalidad}</Dato>
+                                <Dato etiqueta="Jornada">{oPorAsignar(actual.jornada, actual.por_asignar?.jornada)}</Dato>
+                                <Dato etiqueta="Modalidad">{oPorAsignar(actual.modalidad, actual.por_asignar?.tecnica)}</Dato>
                                 <Dato etiqueta="Fecha de matrícula">{fecha(actual.fecha_matricula)}</Dato>
                                 <Dato etiqueta="Condición">
                                     <span className="capitalize">{actual.condicion}</span>
@@ -181,6 +182,17 @@ export default function Ficha({ estudiante, actual, historia, acudientes, boleti
                             </dl>
                         ) : (
                             <p className="text-sm text-[#56627F]">El estudiante no tiene matrículas registradas.</p>
+                        )}
+                        {/* La técnica de 10.º y 11.º se asigna o cambia aquí también (no se imprime). */}
+                        {actual && editable && (llevaTecnica(actual) || actual.modalidad) && (
+                            <div className="mt-4 print:hidden">
+                                <EditarModalidad
+                                    estudianteId={estudiante.id}
+                                    matriculaId={actual.id}
+                                    modalidad={actual.modalidad}
+                                    opciones={modalidades ?? []}
+                                />
+                            </div>
                         )}
                     </Tarjeta>
 

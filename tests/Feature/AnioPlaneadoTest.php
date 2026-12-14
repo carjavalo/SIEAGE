@@ -180,4 +180,127 @@ class AnioPlaneadoTest extends TestCase
         $this->assertSame(['fotos' => 'entregado'], json_decode($this->en2027()->documentos, true));
         $this->assertNotSame(['fotos' => 'entregado'], json_decode($this->en2026()->documentos ?? '[]', true));
     }
+
+    public function test_sexto_sin_grupo_en_2027_recibe_grupo_y_su_jornada_y_deja_de_estar_por_asignar()
+    {
+        // Uno de quinto de Rafael Pombo pasa a sexto de Los Farallones en 2027, sin grupo ni jornada.
+        $quinto = DB::table('matriculas as m')->join('sedes as s', 's.id', '=', 'm.sede_id')
+            ->where('m.anio_lectivo_id', $this->anioId(2026))->where('m.grado_id', $this->grado(5))->where('m.estado', 'activo')->where('s.codigo', 'RP')
+            ->first(['m.estudiante_id']);
+        $this->actingAs($this->secretaria)->post('/promociones', ['anio' => 2026, 'estudiante_id' => $quinto->estudiante_id])->assertSessionHasNoErrors();
+        $id = $quinto->estudiante_id;
+        $this->actingAs($this->secretaria)->get("/estudiantes/{$id}?anio=2027")
+            ->assertInertia(fn (Assert $page) => $page->where('actual.por_asignar.grupo', true)->where('actual.por_asignar.jornada', true));
+
+        // Los grupos para elegir dicen su jornada.
+        $lf = DB::table('sedes')->where('codigo', 'LF')->value('id');
+        $grupo = DB::table('grupos')->where(['anio_lectivo_id' => $this->anioId(2027), 'sede_id' => $lf, 'grado_id' => $this->grado(6)])->orderBy('numero')->first();
+        DB::table('grupos')->where('id', $grupo->id)->update(['jornada' => 'Tarde']);
+        $deLaLista = collect($this->actingAs($this->secretaria)->getJson('/estudiantes/grupos-para-cambiar?anio=2027')->json())
+            ->flatMap(fn ($s) => $s['grupos'])->firstWhere('id', $grupo->id);
+        $this->assertSame('Tarde', $deLaLista['jornada']);
+
+        $this->actingAs($this->secretaria)->from("/estudiantes?anio=2027&ver={$id}")
+            ->post("/estudiantes/{$id}/cambiar-grupo", ['grupo_id' => $grupo->id, 'razon' => 'Se arman los grupos de sexto.'])
+            ->assertSessionHasNoErrors();
+
+        // Ya no sale «Por asignar»: ni en la ficha completa ni en la constancia ni en la lista.
+        $this->actingAs($this->secretaria)->get("/estudiantes/{$id}?anio=2027")
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('actual.grupo', $grupo->codigo)
+                ->where('actual.jornada', 'Tarde')
+                ->where('actual.por_asignar', ['grupo' => false, 'jornada' => false, 'tecnica' => false]));
+        $constancia = $this->actingAs($this->secretaria)->get("/estudiantes/{$id}/constancia?anio=2027")->viewData('page')['props']['constancias'][0]['estudiante'];
+        $this->assertSame([$grupo->codigo, 'Tarde'], [$constancia['grupo'], $constancia['jornada']]);
+        $this->actingAs($this->secretaria)->get('/estudiantes?anio=2027&sede=LF&grado='.$this->grado(6))
+            ->assertInertia(fn (Assert $page) => $page->where('estudiantes', fn ($lista) => collect($lista)->firstWhere('id', $id)['jornada'] === 'Tarde'));
+    }
+
+    /** Promueve a dos de noveno de 2026 (no sabatinos): en 2027 llegan a décimo sin técnica. */
+    private function dosDeDecimo(): array
+    {
+        $ids = DB::table('matriculas as m')->leftJoin('grupos as g', 'g.id', '=', 'm.grupo_id')
+            ->where('m.anio_lectivo_id', $this->anioId(2026))->where('m.grado_id', $this->grado(9))->where('m.estado', 'activo')
+            ->whereRaw("coalesce(m.jornada, g.jornada) <> 'Sabatina'")
+            ->orderBy('m.id')->limit(2)->pluck('m.estudiante_id')->all();
+        foreach ($ids as $id) {
+            $this->actingAs($this->secretaria)->post('/promociones', ['anio' => 2026, 'estudiante_id' => $id])->assertSessionHasNoErrors();
+        }
+        $this->assertSame(2, DB::table('matriculas')->whereIn('estudiante_id', $ids)->where('anio_lectivo_id', $this->anioId(2027))
+            ->where('grado_id', $this->grado(10))->whereNull('modalidad_id')->count());
+
+        return $ids;
+    }
+
+    public function test_decimo_de_2027_recibe_la_tecnica_a_varios_y_se_ve_en_la_lista_la_ficha_y_la_constancia()
+    {
+        [$a, $b] = $this->dosDeDecimo();
+        $this->actingAs($this->secretaria)->get("/estudiantes/{$a}?anio=2027")
+            ->assertInertia(fn (Assert $page) => $page->where('actual.modalidad', null)->where('actual.por_asignar.tecnica', true));
+        $constancia = fn (int $id) => $this->actingAs($this->secretaria)->get("/estudiantes/{$id}/constancia?anio=2027")
+            ->viewData('page')['props']['constancias'][0]['estudiante'];
+        $this->assertSame('Por asignar', $constancia($a)['modalidad']);
+
+        $tecnica = DB::table('modalidades')->where('activa', true)->orderBy('id')->first(['id', 'nombre']);
+        $this->actingAs($this->secretaria)->from('/estudiantes?anio=2027')
+            ->post('/estudiantes/modalidad', ['estudiantes' => [$a, $b], 'anio' => 2027, 'modalidad_id' => $tecnica->id])
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('success', "Técnica {$tecnica->nombre} para 2 estudiantes en 2027.");
+
+        $this->assertSame(2, DB::table('matriculas')->whereIn('estudiante_id', [$a, $b])->where('anio_lectivo_id', $this->anioId(2027))
+            ->where('modalidad_id', $tecnica->id)->count());
+        // Solo la de 2027: la de 2026 (noveno) no lleva técnica.
+        $this->assertSame(0, DB::table('matriculas')->whereIn('estudiante_id', [$a, $b])->where('anio_lectivo_id', $this->anioId(2026))
+            ->whereNotNull('modalidad_id')->count());
+        // En el historial de cada uno, con el año.
+        $anotado = json_decode(DB::table('cambios_ficha')->where('estudiante_id', $a)->where('accion', 'modalidad_editada')->value('cambios'), true);
+        $this->assertSame(['modalidad' => [null, $tecnica->nombre], 'anio' => 2027], $anotado);
+
+        // Ya no sale «Por asignar»: ficha, constancia, el bloque «Año 2027» viendo 2026 y la lista.
+        $this->actingAs($this->secretaria)->get("/estudiantes/{$a}?anio=2027")
+            ->assertInertia(fn (Assert $page) => $page->where('actual.modalidad', $tecnica->nombre)->where('actual.por_asignar.tecnica', false));
+        $this->assertSame($tecnica->nombre, $constancia($b)['modalidad']);
+        $this->actingAs($this->secretaria)->get("/estudiantes/{$a}?anio=2026")
+            ->assertInertia(fn (Assert $page) => $page->where('promocion.modalidad', $tecnica->nombre));
+        $this->actingAs($this->secretaria)->get('/estudiantes?anio=2027&grado='.$this->grado(10))
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('estudiantes', fn ($lista) => collect($lista)->firstWhere('id', $a)['modalidad'] === $tecnica->nombre)
+                ->where('modalidades', fn ($m) => collect($m)->pluck('id')->contains($tecnica->id)));
+
+        // Quitarla: vuelve a quedar por asignar.
+        $this->actingAs($this->secretaria)->post('/estudiantes/modalidad', ['estudiantes' => [$a], 'anio' => 2027, 'modalidad_id' => null])
+            ->assertSessionHasNoErrors();
+        $this->assertNull(DB::table('matriculas')->where('estudiante_id', $a)->where('anio_lectivo_id', $this->anioId(2027))->value('modalidad_id'));
+    }
+
+    public function test_la_tecnica_a_varios_es_todo_o_nada_y_solo_de_decimo_y_once_no_sabatinos()
+    {
+        [$a, $b] = $this->dosDeDecimo();
+        $tecnica = (int) DB::table('modalidades')->where('activa', true)->value('id');
+        $sinTecnica = fn () => DB::table('matriculas')->whereIn('estudiante_id', [$a, $b, $this->m->estudiante_id])
+            ->where('anio_lectivo_id', $this->anioId(2027))->whereNull('modalidad_id')->count();
+        $asignar = fn (array $datos) => $this->actingAs($this->secretaria)->from('/estudiantes?anio=2027')
+            ->post('/estudiantes/modalidad', ['estudiantes' => [$a, $b], 'anio' => 2027, 'modalidad_id' => $tecnica, ...$datos]);
+
+        // Con uno de quinto entre los marcados: no se cambia a nadie.
+        $asignar(['estudiantes' => [$a, $b, $this->m->estudiante_id]])->assertSessionHasErrors('estudiantes');
+        // Un ciclo sabatino tampoco lleva técnica.
+        DB::table('matriculas')->where('estudiante_id', $b)->where('anio_lectivo_id', $this->anioId(2027))->update(['jornada' => 'Sabatina']);
+        $asignar([])->assertSessionHasErrors('estudiantes');
+        DB::table('matriculas')->where('estudiante_id', $b)->where('anio_lectivo_id', $this->anioId(2027))->update(['jornada' => 'Mañana']);
+        // Una técnica que ya no se ofrece, un año cerrado o que no existe: no.
+        $vieja = DB::table('modalidades')->insertGetId(['nombre' => 'Técnica que se cerró', 'activa' => false]);
+        $asignar(['modalidad_id' => $vieja])->assertSessionHasErrors('modalidad_id');
+        $this->actingAs($this->secretaria)->put("/estudiantes/{$a}/modalidad", [
+            'matricula_id' => DB::table('matriculas')->where('estudiante_id', $a)->where('anio_lectivo_id', $this->anioId(2027))->value('id'),
+            'modalidad_id' => $vieja,
+        ])->assertSessionHasErrors('modalidad_id');
+        $asignar(['anio' => 2001])->assertSessionHasErrors('anio');
+        $this->assertSame(3, $sinTecnica(), 'no se cambió a nadie');
+
+        // Sin el permiso de editar estudiantes: prohibido.
+        $docente = User::factory()->create(['rol_id' => Rol::where('nombre', 'docente')->value('id')]);
+        $this->actingAs($docente)->post('/estudiantes/modalidad', ['estudiantes' => [$a], 'anio' => 2027, 'modalidad_id' => $tecnica])->assertForbidden();
+        $this->assertSame(3, $sinTecnica());
+    }
 }

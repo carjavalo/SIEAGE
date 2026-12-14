@@ -28,7 +28,12 @@ class InformeController extends Controller
         $f = $this->filtros($request);
         $informe = InformeMatricula::del($f['anio'], $f['sedes'], $f['grado']?->id, $f['grupo']?->id, $request->user()) ?? abort(404);
 
-        return Inertia::render('informes/matricula', [...$informe, ...$this->propiedades($f)]);
+        return Inertia::render('informes/matricula', [
+            ...$informe,
+            ...$this->propiedades($f),
+            // Las sedes cuyo libro en Excel puede bajar (las que ve completas).
+            'libroSedes' => Alcance::sedesCompletas($request->user()),
+        ]);
     }
 
     /** Documentos de matrícula pendientes por estudiante, con los mismos filtros. */
@@ -163,7 +168,7 @@ class InformeController extends Controller
         $sedeId = DB::table('sedes')->where('codigo', $datos['sede'])->value('id');
         Alcance::exigirSede($request->user(), $sedeId);
         // El libro trae todos los grados de la sede: no para quien solo ve algunos.
-        abort_if(isset(Alcance::grados($request->user())[(int) $sedeId]), 403);
+        abort_unless(Alcance::veSedeCompleta($request->user(), $sedeId), 403);
         [$libro, $archivo] = LibroMatriculaSede::generar((int) $datos['anio'], $datos['sede']) ?? abort(404);
 
         return response()->streamDownload(function () use ($libro) {

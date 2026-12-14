@@ -24,7 +24,7 @@ use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
  *
  * Columnas de una hoja de grupo (ver docs/bd/00-analisis-excel.md, que describe
  * la importación en sentido contrario):
- *   A 1 = activo, R = retirado (vacía: cancelado) · B consecutivo de antiguos
+ *   A 1 = matriculado (activo o ya graduado), R = retirado (vacía: cancelado) · B consecutivo de antiguos
  *   C–E fecha de matrícula · F nombre · G sede · H modalidad
  *   I–AF grupo y sede de cada uno de los 12 últimos años («No» si no estaba)
  *   AG jornada · AH género · AI–AK nacimiento · AL edad (fórmula) · AM–AN documento
@@ -32,6 +32,11 @@ use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
  *
  * La madre y el padre no estaban en el libro original (eran 59 columnas, hasta BG):
  * van junto al acudiente, y OBSERVACIONES pasó al final.
+ *
+ * Los matriculados de la sede que aún no tienen grupo (en el año planeado, los de 6.º
+ * recién promovidos) van en una hoja por grado, «6° SIN GRUPO», después de los grupos de
+ * su grado: así el libro trae a todos. Al reimportarla, la historia del año dice «6°» y el
+ * importador los deja en el grado sin grupo.
  */
 final class LibroMatriculaSede
 {
@@ -65,7 +70,7 @@ final class LibroMatriculaSede
     /** Columnas de la madre y del padre: nombre, cédula, teléfono, ocupación y dirección. */
     private const COLUMNAS_PADRES = ['madre' => ['BG', 'BH', 'BI', 'BJ', 'BK'], 'padre' => ['BL', 'BM', 'BN', 'BO', 'BP']];
 
-    /** @var array<int, array<string, mixed>> Por grupo: filas y dónde quedaron los totales (para CONSOLIDADO). */
+    /** @var array<int|string, array<string, mixed>> Por grupo (o «sin-6»): filas y dónde quedaron los totales (para CONSOLIDADO). */
     private array $hojas = [];
 
     private function __construct(private object $anio, private object $sede) {}
@@ -89,6 +94,7 @@ final class LibroMatriculaSede
     {
         $grupos = $this->grupos();
         $matriculas = $this->matriculas($grupos->keys());
+        $grupos = $this->conSinGrupo($grupos, $matriculas);
         $historia = $this->historia($matriculas->pluck('estudiante_id')->unique());
         $boletines = DB::table('boletines_excel')->whereIn('matricula_id', $matriculas->pluck('id'))->get()
             ->groupBy('matricula_id')->map(fn ($b) => $b->pluck('valor', 'numero'));
@@ -103,14 +109,17 @@ final class LibroMatriculaSede
         foreach ($grupos as $g) {
             $hoja = new Worksheet($libro, $g->codigo);
             $libro->addSheet($hoja);
-            $this->hojaDeGrupo($hoja, $g, $matriculas->where('grupo_id', $g->id)->values(), $historia, $boletines, $padres);
+            $suyas = $g->sinGrupo
+                ? $matriculas->whereNull('grupo_id')->where('grado', $g->grado)
+                : $matriculas->where('grupo_id', $g->id);
+            $this->hojaDeGrupo($hoja, $g, $suyas->values(), $historia, $boletines, $padres);
         }
 
         $this->consolidado($libro, $grupos);
         if ($grupos->contains(fn ($g) => $g->grado >= 10)) {
             $this->totalModalidades($libro, $grupos, $matriculas);
         }
-        $this->directores($libro, $grupos);
+        $this->directores($libro, $grupos->reject(fn ($g) => $g->sinGrupo));
         $this->noTocar($libro, $grupos);
 
         $libro->setActiveSheetIndex(0);
@@ -129,14 +138,37 @@ final class LibroMatriculaSede
             ->where('g.sede_id', $this->sede->id)
             ->orderBy('gr.numero')->orderBy('g.numero')
             ->get(['g.id', 'g.codigo', 'g.jornada', 'g.cupos_proyectados as cupos', 'gr.numero as grado', 'd.nombre_completo as director'])
+            ->map(fn ($g) => (object) [...(array) $g, 'sinGrupo' => false])
             ->keyBy('id');
     }
 
-    /** Las matrículas del año en los grupos de la sede, en el orden de la lista del Excel. */
+    /**
+     * Los grupos, más una hoja «6° SIN GRUPO» por cada grado con matriculados sin grupo, justo
+     * después de los grupos de su grado (sin cupo propio ni director).
+     */
+    private function conSinGrupo(Collection $grupos, Collection $matriculas): Collection
+    {
+        $sinGrupo = $matriculas->whereNull('grupo_id')->pluck('grado')->unique()
+            ->mapWithKeys(fn ($n) => ["sin-{$n}" => (object) [
+                'id' => "sin-{$n}", 'codigo' => "{$n}° SIN GRUPO", 'jornada' => null, 'cupos' => 0,
+                'grado' => (int) $n, 'director' => null, 'sinGrupo' => true,
+            ]]);
+
+        return $grupos->union($sinGrupo)
+            ->sortBy([fn ($a, $b) => $a->grado <=> $b->grado, fn ($a, $b) => $a->sinGrupo <=> $b->sinGrupo])
+            ->keyBy('id');
+    }
+
+    /**
+     * Las matrículas del año en los grupos de la sede y las de la sede sin grupo, en el orden de la
+     * lista del Excel. Sin grupo no cuentan las que el importador reconstruyó de la historia de años
+     * pasados (es_historico): son solo el grado de quienes seguían en la institución, no la matrícula.
+     */
     private function matriculas(Collection $gruposIds): Collection
     {
         return DB::table('matriculas as m')
             ->join('estudiantes as e', 'e.id', '=', 'm.estudiante_id')
+            ->join('grados as gr', 'gr.id', '=', 'm.grado_id')
             ->leftJoin('modalidades as mo', 'mo.id', '=', 'm.modalidad_id')
             ->leftJoin('grupos as g', 'g.id', '=', 'm.grupo_id')
             ->leftJoin('estudiante_acudiente as ea', function ($join) {
@@ -146,12 +178,13 @@ final class LibroMatriculaSede
             ->leftJoin('parentescos as p', 'p.id', '=', 'ea.parentesco_id')
             ->leftJoin('barrios as b', 'b.id', '=', 'a.barrio_id')
             ->where('m.anio_lectivo_id', $this->anio->id)
-            ->whereIn('m.grupo_id', $gruposIds)
+            ->where(fn ($q) => $q->whereIn('m.grupo_id', $gruposIds)
+                ->orWhere(fn ($q) => $q->whereNull('m.grupo_id')->where('m.sede_id', $this->sede->id)->where('m.es_historico', false)))
             ->whereNull('e.deleted_at')
             // Sin número de orden (matriculados desde SIEAGE) van al final, por nombre.
             ->orderByRaw('m.numero_orden is null')->orderBy('m.numero_orden')->orderBy('e.nombre_completo')
             ->get([
-                'm.id', 'm.estudiante_id', 'm.grupo_id', 'm.estado', 'm.condicion', 'm.fecha_matricula', 'm.observaciones',
+                'm.id', 'm.estudiante_id', 'm.grupo_id', 'gr.numero as grado', 'm.estado', 'm.condicion', 'm.fecha_matricula', 'm.observaciones',
                 DB::raw('coalesce(m.jornada, g.jornada) as jornada'), 'mo.nombre as modalidad',
                 'e.nombre_completo', 'e.genero', 'e.fecha_nacimiento', 'e.tipo_documento', 'e.numero_documento', 'e.tiene_foto',
                 'a.nombre_completo as acudiente', 'a.numero_documento as acudiente_documento', 'a.direccion as acudiente_direccion',
@@ -228,7 +261,8 @@ final class LibroMatriculaSede
             $nacimiento = $m->fecha_nacimiento ? explode('-', $m->fecha_nacimiento) : null;
             $matricula = $m->fecha_matricula ? explode('-', $m->fecha_matricula) : null;
             $valores = [
-                'A' => $m->estado === 'activo' ? 1 : ($m->estado === 'retirado' ? 'R' : null),
+                // Un graduado estuvo matriculado ese año: cuenta como los activos (y al reimportar no queda cancelado).
+                'A' => in_array($m->estado, ['activo', 'graduado'], true) ? 1 : ($m->estado === 'retirado' ? 'R' : null),
                 'B' => $m->condicion !== 'nuevo' ? ++$consecutivo : null,
                 'C' => $matricula ? (int) $matricula[2] : null,
                 'D' => $matricula ? self::MESES[(int) $matricula[1] - 1] : null,
@@ -337,7 +371,15 @@ final class LibroMatriculaSede
             $h->setCellValueExplicit('BQ2', $g->director, DataType::TYPE_STRING);
         }
 
-        // Fila 1: cupo del grupo (B1) y cupos disponibles (A1), en rojo si ya no quedan.
+        // Fila 1: cupo del grupo (B1) y cupos disponibles (A1), en rojo si ya no quedan. Sin grupo no hay cupo.
+        if ($g->sinGrupo) {
+            $h->getTabColor()->setARGB(self::NARANJA);
+            $this->listas($h, $ultima);
+            $this->anchos($h);
+            $this->hojas[$g->id] = ['antiguos' => $t + 2, 'nuevos' => $t + 4, 'ultima' => $ultima];
+
+            return;
+        }
         $h->setCellValue('B1', (int) $g->cupos);
         $h->setCellValue('A1', "=B1-A{$t}");
         $rojo = (new Conditional)->setConditionType(Conditional::CONDITION_CELLIS)->setOperatorType(Conditional::OPERATOR_LESSTHANOREQUAL)
@@ -346,14 +388,24 @@ final class LibroMatriculaSede
         $rojo->getStyle()->getFill()->setFillType(Fill::FILL_SOLID)->getEndColor()->setARGB('FFFFC7CE');
         $h->getStyle('A1:A2')->setConditionalStyles([$rojo]);
 
-        // Listas para escribir a mano, desde la hoja NO TOCAR.
+        $this->listas($h, $ultima);
+        $this->anchos($h);
+        $this->hojas[$g->id] = ['antiguos' => $t + 2, 'nuevos' => $t + 4, 'ultima' => $ultima];
+    }
+
+    /** Listas para escribir a mano, desde la hoja NO TOCAR. */
+    private function listas(Worksheet $h, int $ultima): void
+    {
         $this->lista($h, "D3:D{$ultima}", "'NO TOCAR'!\$B\$3:\$B\$14");
         $this->lista($h, "AM3:AM{$ultima}", "'NO TOCAR'!\$D\$3:\$D\$8");
         $this->lista($h, "AY3:AY{$ultima}", "'NO TOCAR'!\$E\$3:\$E\$4");
         $this->lista($h, "BB3:BB{$ultima}", "'NO TOCAR'!\$F\$3:\$F\$10");
         $this->lista($h, "AH3:AH{$ultima}", "'NO TOCAR'!\$G\$3:\$G\$4");
+    }
 
-        // Anchos del libro original.
+    /** Anchos del libro original. */
+    private function anchos(Worksheet $h): void
+    {
         $anchos = ['A' => 4.29, 'B' => 4.29, 'C' => 7.14, 'D' => 10.71, 'E' => 7.14, 'F' => 40, 'G' => 21.43, 'H' => 14.57,
             'AG' => 10.71, 'AH' => 8.57, 'AI' => 7.14, 'AN' => 15.71, 'AO' => 3.57, 'AY' => 7.14, 'AZ' => 40, 'BA' => 14.29,
             'BB' => 14.29, 'BC' => 28.57, 'BE' => 14.43, 'BQ' => 92.86,
@@ -366,8 +418,6 @@ final class LibroMatriculaSede
         foreach ($anchos as $col => $ancho) {
             $h->getColumnDimension($col)->setWidth($ancho);
         }
-
-        $this->hojas[$g->id] = ['antiguos' => $t + 2, 'nuevos' => $t + 4, 'ultima' => $ultima];
     }
 
     // ------------------------------------------------------------------ CONSOLIDADO
@@ -469,13 +519,21 @@ final class LibroMatriculaSede
         if ($modalidades->isEmpty()) {
             $modalidades = DB::table('modalidades')->orderBy('nombre')->pluck('nombre');
         }
-        $colTotal = $this->col(3 + $modalidades->count());
+        // Si a alguien de media (no sabatino) aún no le han puesto la técnica, como a los de 10.º en el año
+        // planeado, una columna más los cuenta: si no, el grado se vería con 0 matriculados.
+        $sinTecnica = $matriculas->contains(fn ($m) => $m->grado >= 10 && ! $m->modalidad
+            && in_array($m->estado, ['activo', 'graduado'], true) && $m->jornada !== Ciclos::JORNADA);
+        $columnas = $modalidades->count() + ($sinTecnica ? 1 : 0);
+        $colTotal = $this->col(3 + $columnas);
 
         $r = 2;
         foreach ($grupos->where('grado', '>=', 10)->groupBy('grado') as $delGrado) {
             $h->setCellValue("B{$r}", 'GRUPO');
             foreach ($modalidades as $i => $mod) {
                 $h->setCellValue($this->col(3 + $i).$r, $mod);
+            }
+            if ($sinTecnica) {
+                $h->setCellValue($this->col(3 + $modalidades->count()).$r, 'SIN TÉCNICA');
             }
             $h->setCellValue("{$colTotal}{$r}", 'TOTAL GRUPO');
             $cabecera = $r;
@@ -488,18 +546,22 @@ final class LibroMatriculaSede
                     // Estudiantes activos del grupo en esa modalidad.
                     $h->setCellValue("{$c}{$r}", "=COUNTIFS('{$g->codigo}'!\$H\$3:\$H\${$filas},{$c}\${$cabecera},'{$g->codigo}'!\$A\$3:\$A\${$filas},1)");
                 }
-                $h->setCellValue("{$colTotal}{$r}", "=SUM(C{$r}:".$this->col(2 + $modalidades->count())."{$r})");
+                if ($sinTecnica) {
+                    $c = $this->col(3 + $modalidades->count());
+                    $h->setCellValue("{$c}{$r}", "=COUNTIFS('{$g->codigo}'!\$H\$3:\$H\${$filas},\"\",'{$g->codigo}'!\$A\$3:\$A\${$filas},1)");
+                }
+                $h->setCellValue("{$colTotal}{$r}", "=SUM(C{$r}:".$this->col(2 + $columnas)."{$r})");
                 $r++;
             }
             $h->setCellValue("B{$r}", 'TOTAL');
-            foreach (range(3, 3 + $modalidades->count()) as $c) {
+            foreach (range(3, 3 + $columnas) as $c) {
                 $col = $this->col($c);
                 $h->setCellValue("{$col}{$r}", "=SUM({$col}".($cabecera + 1).":{$col}".($r - 1).')');
             }
             $total = $r;
             $h->getStyle("B{$cabecera}:{$colTotal}{$total}")->applyFromArray($this->estilo(11, false, null, Border::BORDER_THIN));
             $h->getStyle("B{$cabecera}:{$colTotal}{$cabecera}")->getFont()->setBold(true)->setItalic(true);
-            $h->getStyle("C{$cabecera}:".$this->col(2 + $modalidades->count()).($total - 1))->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB(self::AZUL_MODALIDAD);
+            $h->getStyle("C{$cabecera}:".$this->col(2 + $columnas).($total - 1))->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB(self::AZUL_MODALIDAD);
             $h->getStyle("{$colTotal}{$cabecera}:{$colTotal}".($total - 1))->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB(self::VERDE_CLARO);
             $h->getStyle("B{$total}:{$colTotal}{$total}")->getFont()->setBold(true)->setItalic(true)->setSize(12);
 
@@ -522,7 +584,7 @@ final class LibroMatriculaSede
         foreach (['A' => 2.71, 'B' => 12.14] as $col => $ancho) {
             $h->getColumnDimension($col)->setWidth($ancho);
         }
-        foreach (range(3, 3 + $modalidades->count()) as $c) {
+        foreach (range(3, 3 + $columnas) as $c) {
             $h->getColumnDimension($this->col($c))->setWidth(14.29);
         }
     }

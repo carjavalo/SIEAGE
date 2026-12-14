@@ -10,6 +10,7 @@ import { BotonDeshacer, BotonPromover, puedePromover } from '@/components/estudi
 import { BarraSeleccion } from '@/components/estudiantes/seleccion';
 import { TableroGrupos } from '@/components/estudiantes/tablero-grupos';
 import { VeloFicha } from '@/components/ficha';
+import { ExportarExcel, urlLibro } from '@/components/informe/exportar-excel';
 import { useListaConFicha } from '@/hooks/use-lista-con-ficha';
 import { useNavegando } from '@/hooks/use-navegando';
 import PanelLayout from '@/layouts/panel-layout';
@@ -31,7 +32,7 @@ import {
 import { puede } from '@/lib/permisos';
 import { type SharedData } from '@/types';
 import { Link, router, usePage } from '@inertiajs/react';
-import { FileText, GraduationCap, NotebookPen } from 'lucide-react';
+import { FileSpreadsheet, FileText, GraduationCap, NotebookPen } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 type Props = {
@@ -40,6 +41,8 @@ type Props = {
     sedes: SedeFiltro[];
     sede: string | null;
     todasLasSedes: boolean;
+    /** Las sedes cuyo libro de matrícula en Excel puede bajar. */
+    libroSedes: string[];
     grados: Grado[];
     gradoId: number | null;
     sabatina: Sabatina;
@@ -47,6 +50,8 @@ type Props = {
     grupos: Grupo[];
     gruposDestino: GrupoDestino[];
     estudiantes: Estudiante[];
+    /** Las técnicas que se ofrecen (para asignarla a varios de 10.º u 11.º). */
+    modalidades: { id: number; nombre: string }[];
     busqueda?: Resultado[];
     detalle: FichaDetalle | null;
 };
@@ -63,6 +68,7 @@ export default function Estudiantes({
     sedes,
     sede,
     todasLasSedes,
+    libroSedes,
     grados,
     gradoId,
     sabatina,
@@ -70,6 +76,7 @@ export default function Estudiantes({
     grupos: gruposServidor,
     gruposDestino,
     estudiantes,
+    modalidades,
     busqueda,
     detalle,
 }: Props) {
@@ -164,14 +171,18 @@ export default function Estudiantes({
         }),
         [marcados, marcarUno, visibles],
     );
-    // Las columnas que no distinguen nada en el grado no se muestran.
+    // Las columnas que no distinguen nada en el grado no se muestran. En el año planeado sí la jornada si a
+    // alguien le falta (6.º llega sin grupo), y en media la técnica siempre: es lo que hay que asignar.
+    const conTecnica = !enSabatina && (grado?.numero ?? 0) >= 10;
     const columnas = useMemo(
         () => ({
-            jornada: new Set(grupos.map((g) => g.jornada)).size > 1,
-            modalidad: estudiantes.some((e) => e.modalidad),
+            jornada: new Set(grupos.map((g) => g.jornada)).size > 1 || (anioPlaneado && estudiantes.some((e) => !e.jornada)),
+            modalidad: conTecnica || estudiantes.some((e) => e.modalidad),
             todosNuevos: estudiantes.length > 0 && estudiantes.every((e) => e.condicion === 'nuevo'),
+            jornadaPorAsignar: anioPlaneado,
+            tecnicaPorAsignar: anioPlaneado && conTecnica,
         }),
-        [grupos, estudiantes],
+        [grupos, estudiantes, anioPlaneado, conTecnica],
     );
 
     const ficha = useListaConFicha({
@@ -288,6 +299,7 @@ export default function Estudiantes({
                                 marcados={navegando ? [] : marcadosVisibles}
                                 puedePromover={marcaPromover}
                                 puedeCambiar={marcaCambiar}
+                                tecnicas={marcaCambiar && conTecnica ? modalidades : null}
                                 gruposDestino={gruposDestino}
                                 enSabatina={enSabatina}
                                 onLimpiar={() => setMarcados(new Set())}
@@ -308,6 +320,17 @@ export default function Estudiantes({
                                         <FileText className="size-4" />
                                         <span className={nombreBarra}>Informe</span>
                                     </Link>
+                                )}
+                                {/* El libro de matrícula en Excel: el de la sede que se está viendo o, sin sede elegida, se escoge. */}
+                                {sede ? (
+                                    libroSedes.includes(sede) && (
+                                        <a href={urlLibro(anio, sede)} title="Libro de matrícula en Excel" className={botonBarra}>
+                                            <FileSpreadsheet className="size-4" />
+                                            <span className={nombreBarra}>Excel</span>
+                                        </a>
+                                    )
+                                ) : (
+                                    <ExportarExcel anio={anio} sedes={sedes} libro={libroSedes} compacto />
                                 )}
                                 {puede(auth, 'constancias') && (
                                     <BotonConstancias anio={anio} grado={grado} grupo={grupo} sede={sede} sedes={sedes} sabatina={sabatina.elegida} />

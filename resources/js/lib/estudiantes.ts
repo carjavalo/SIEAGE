@@ -1,4 +1,5 @@
 /** Tipos y formatos de la vista de estudiantes (EstudianteController). */
+import { JORNADA_CICLOS } from '@/lib/sedes';
 
 /** Sede en el filtro del panel, con sus estudiantes activos en el año. */
 export type SedeFiltro = { codigo: string; nombre: string; activos: number };
@@ -32,7 +33,7 @@ export type Grupo = {
 };
 
 /** Grupo del grado siguiente (año siguiente) al que se puede promover un grupo completo. */
-export type GrupoDestino = { id: number; codigo: string; sede_id: number; sede: string };
+export type GrupoDestino = { id: number; codigo: string; sede_id: number; sede: string; jornada?: string | null };
 
 export type Estudiante = {
     id: number;
@@ -93,7 +94,17 @@ export type Matricula = {
     motivo_retiro: string | null;
     /** "reprobado": al promover repite el grado. */
     resultado: string | null;
+    /** Solo la matrícula que se está viendo: lo que en el año planeado aún falta (6.º: grupo y jornada; 10.º: técnica). */
+    por_asignar?: PorAsignar;
 };
+
+export type PorAsignar = { grupo: boolean; jornada: boolean; tecnica: boolean };
+
+/** La técnica (media técnica) es de 10.º y 11.º; los ciclos sabatinos no llevan. */
+export const llevaTecnica = (m: { grado_numero: number; jornada: string | null }) => m.grado_numero >= 10 && m.jornada !== JORNADA_CICLOS;
+
+/** El texto de un dato de la matrícula: su valor o, si aún falta en el año planeado, «Por asignar». */
+export const oPorAsignar = (valor: string | null, falta: boolean | undefined) => valor ?? (falta ? 'Por asignar' : null);
 
 /** Quién corrigió por última vez esos datos desde la ficha. */
 export type UltimaEdicion = { usuario: string | null; fecha: string } | null;
@@ -175,6 +186,8 @@ export type FichaDetalle = {
         jornada: string | null;
         /** "repitente" si reprobó y repite el grado. */
         condicion: string;
+        /** La técnica ya asignada allí (10.º y 11.º). */
+        modalidad: string | null;
     } | null;
     /**
      * Viendo el año planeado: la matrícula del año en curso de la que llegó al promover (o en la que
@@ -201,7 +214,7 @@ export type FichaDetalle = {
               id: number;
               codigo: string;
               nombre: string;
-              grupos: { id: number; codigo: string; grado_id: number; grado: string; grado_numero: number; ciclo: boolean }[];
+              grupos: { id: number; codigo: string; grado_id: number; grado: string; grado_numero: number; jornada: string | null; ciclo: boolean }[];
           }[]
         | null;
     /** Alerta de edad para el grado de su matrícula. */

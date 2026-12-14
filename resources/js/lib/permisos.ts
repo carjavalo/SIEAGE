@@ -10,6 +10,7 @@ export type Permiso =
     | 'actas-grado'
     | 'ver-inscritos'
     | 'matricular'
+    | 'exportar-inscritos'
     | 'escribir-boletines'
     | 'configurar-boletines'
     | 'todas-las-sedes'

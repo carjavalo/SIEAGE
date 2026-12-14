@@ -6,7 +6,9 @@ use App\Support\Alcance;
 use App\Support\AniosLectivos;
 use App\Support\Barrios;
 use App\Support\CambiosFicha;
+use App\Support\Ciclos;
 use App\Support\Documentos;
+use App\Support\Promocion;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -621,24 +623,98 @@ class DatosEstudianteController extends Controller
         ], ['modalidad_id.exists' => 'Elige una de las modalidades de la lista.', 'modalidad_id.present' => 'Recarga la página y elige la modalidad de la lista.']);
 
         $matricula = DB::table('matriculas as m')
+            ->join('anios_lectivos as al', 'al.id', '=', 'm.anio_lectivo_id')
             ->leftJoin('modalidades as mo', 'mo.id', '=', 'm.modalidad_id')
             ->where('m.id', $datos['matricula_id'])
             ->where('m.estudiante_id', $estudiante)
             ->tap(fn ($q) => Alcance::filtrar($q, $request->user(), 'm.sede_id', 'm.grado_id'))
-            ->first(['m.id', 'm.modalidad_id', 'mo.nombre as modalidad']) ?? abort(404);
+            ->first(['m.id', 'm.modalidad_id', 'mo.nombre as modalidad', 'al.anio']) ?? abort(404);
 
         $modalidadId = isset($datos['modalidad_id']) ? (int) $datos['modalidad_id'] : null;
-        $nombre = $modalidadId ? (string) DB::table('modalidades')->where('id', $modalidadId)->value('nombre') : '';
+        $elegida = $modalidadId ? DB::table('modalidades')->where('id', $modalidadId)->first(['nombre', 'activa']) : null;
+        $nombre = (string) ($elegida?->nombre ?? '');
 
         if ((int) $matricula->modalidad_id === (int) $modalidadId) {
             return back()->with('success', 'No había nada que cambiar.');
         }
+        // Una que ya no se ofrece no se pone de nuevo (la que ya tenía sí se puede dejar).
+        if ($elegida && ! $elegida->activa) {
+            throw ValidationException::withMessages(['modalidad_id' => 'Esa modalidad ya no se ofrece: elige una de la lista.']);
+        }
 
         DB::transaction(function () use ($request, $matricula, $modalidadId, $nombre, $estudiante) {
             DB::table('matriculas')->where('id', $matricula->id)->update(['modalidad_id' => $modalidadId, 'updated_at' => now()]);
-            CambiosFicha::anotar($estudiante, null, 'modalidad_editada', ['modalidad' => [$matricula->modalidad, $nombre ?: null]], $request->user()?->id);
+            // Con el año: el historial distingue la técnica de 2026 de la de 2027.
+            CambiosFicha::anotar($estudiante, null, 'modalidad_editada', ['modalidad' => [$matricula->modalidad, $nombre ?: null], 'anio' => (int) $matricula->anio], $request->user()?->id);
         });
 
-        return back()->with('success', $nombre === '' ? 'Se quitó la modalidad.' : "Modalidad actualizada a {$nombre}.");
+        return back()->with('success', $nombre === '' ? 'Se quitó la técnica.' : "Técnica: {$nombre}.");
+    }
+
+    /**
+     * La técnica (modalidad de la media) a varios a la vez: los marcados en la lista de Estudiantes, en el
+     * año que se ve (en curso o planeado; p. ej. los de 10.º recién promovidos, que llegan sin técnica).
+     * Todos o ninguno: activos ese año, a su alcance, de 10.º u 11.º y no de un ciclo sabatino (no llevan).
+     */
+    public function modalidadVarios(Request $request): RedirectResponse
+    {
+        $datos = $request->validate([
+            'estudiantes' => ['required', 'array', 'min:1', 'max:500'],
+            'estudiantes.*' => ['integer', 'distinct'],
+            'anio' => ['required', 'integer'],
+            // null = quitarla. Solo las que se ofrecen.
+            'modalidad_id' => ['present', 'nullable', 'integer', Rule::exists('modalidades', 'id')->where('activa', true)],
+        ], [
+            'estudiantes.required' => 'Marca al menos un estudiante.',
+            'estudiantes.max' => 'Son demasiados a la vez: máximo :max.',
+            'modalidad_id.exists' => 'Elige una de las técnicas de la lista.',
+            'modalidad_id.present' => 'Recarga la página y elige la técnica de la lista.',
+        ]);
+
+        $anio = DB::table('anios_lectivos')->where('anio', $datos['anio'])->first(['id', 'anio', 'estado']);
+        if (! $anio || ! in_array($anio->estado, AniosLectivos::ABIERTOS, true)) {
+            throw ValidationException::withMessages(['anio' => "El año {$datos['anio']} ya cerró: su técnica no se cambia."]);
+        }
+
+        $ids = array_values(array_unique(array_map('intval', $datos['estudiantes'])));
+        $matriculas = DB::table('matriculas as m')
+            ->join('estudiantes as e', 'e.id', '=', 'm.estudiante_id')
+            ->join('grados as gr', 'gr.id', '=', 'm.grado_id')
+            ->leftJoin('grupos as g', 'g.id', '=', 'm.grupo_id')
+            ->leftJoin('modalidades as mo', 'mo.id', '=', 'm.modalidad_id')
+            ->whereIn('m.estudiante_id', $ids)
+            ->where('m.anio_lectivo_id', $anio->id)
+            ->where('m.estado', 'activo')
+            ->whereNull('e.deleted_at')
+            ->tap(fn ($q) => Alcance::filtrar($q, $request->user(), 'm.sede_id', 'm.grado_id', 'm.grupo_id'))
+            ->get(['m.id', 'm.estudiante_id', 'm.modalidad_id', 'mo.nombre as modalidad', 'e.nombre_completo', 'gr.numero as grado',
+                DB::raw('coalesce(m.jornada, g.jornada) as jornada')]);
+        if ($matriculas->pluck('estudiante_id')->unique()->count() !== count($ids)) {
+            throw ValidationException::withMessages(['estudiantes' => count($ids) === 1
+                ? "No está activo en {$anio->anio} o no lo tienes asignado."
+                : "Algunos de los marcados no están activos en {$anio->anio} o no los tienes asignados: no se cambió a nadie."]);
+        }
+        $sinTecnica = $matriculas->filter(fn ($m) => (int) $m->grado < Promocion::GRADO_TECNICA || $m->jornada === Ciclos::JORNADA);
+        if ($sinTecnica->isNotEmpty()) {
+            throw ValidationException::withMessages(['estudiantes' => 'La técnica es de 10.º y 11.º (los ciclos sabatinos no llevan): '
+                .$sinTecnica->pluck('nombre_completo')->take(5)->implode(', ').($sinTecnica->count() > 5 ? '…' : '').'. Quítalos de la selección.']);
+        }
+
+        $modalidadId = $datos['modalidad_id'] !== null ? (int) $datos['modalidad_id'] : null;
+        $nombre = $modalidadId ? (string) DB::table('modalidades')->where('id', $modalidadId)->value('nombre') : null;
+        $cambian = $matriculas->reject(fn ($m) => (int) $m->modalidad_id === (int) $modalidadId);
+
+        DB::transaction(function () use ($request, $cambian, $modalidadId, $nombre, $anio) {
+            DB::table('matriculas')->whereIn('id', $cambian->pluck('id'))->update(['modalidad_id' => $modalidadId, 'updated_at' => now()]);
+            foreach ($cambian as $m) {
+                CambiosFicha::anotar((int) $m->estudiante_id, null, 'modalidad_editada', ['modalidad' => [$m->modalidad, $nombre], 'anio' => (int) $anio->anio], $request->user()?->id);
+            }
+        });
+
+        $quienes = count($ids) === 1 ? '1 estudiante' : count($ids).' estudiantes';
+
+        return back()->with('success', $nombre
+            ? "Técnica {$nombre} para {$quienes} en {$anio->anio}."
+            : "Se quitó la técnica a {$quienes} en {$anio->anio}.");
     }
 }

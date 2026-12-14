@@ -9,7 +9,8 @@ import { type ReactNode, type RefObject, memo, useMemo } from 'react';
 
 const alto = '[@media(min-height:860px)]';
 
-type Columnas = { jornada: boolean; modalidad: boolean; todosNuevos: boolean };
+/** En el año planeado lo que falta (la jornada de 6.º, la técnica de media) se dice «Por asignar». */
+type Columnas = { jornada: boolean; modalidad: boolean; todosNuevos: boolean; jornadaPorAsignar?: boolean; tecnicaPorAsignar?: boolean };
 
 type Props = {
     /** Llegando otro grado o año: se ven las columnas con filas en esqueleto. */
@@ -306,6 +307,9 @@ type Columna = {
 };
 
 const guion = <span className="text-[#6B7690]">—</span>;
+const porAsignar = (
+    <span className="rounded-full bg-[#FFF6E5] px-2 py-0.5 text-[12.5px] font-medium whitespace-nowrap text-[#7A4B00]">Por asignar</span>
+);
 
 /** Las columnas que no distinguen nada en el grado (una jornada, sin modalidad) no aparecen. La sede, siempre: dice de dónde es cada uno. */
 function armarColumnas(c: Columnas): Columna[] {
@@ -377,14 +381,22 @@ function armarColumnas(c: Columnas): Columna[] {
             ancho: 'w-[92px]',
             visible: 'hidden lg:table-cell',
             barra: 'w-12',
-            celda: (e) => <span className={e.jornada === 'Tarde' ? 'font-medium text-[#8A5A0B]' : 'text-[#3E4A68]'}>{e.jornada ?? '—'}</span>,
+            celda: (e) =>
+                e.jornada ? (
+                    <span className={e.jornada === 'Tarde' ? 'font-medium text-[#8A5A0B]' : 'text-[#3E4A68]'}>{e.jornada}</span>
+                ) : c.jornadaPorAsignar ? (
+                    porAsignar
+                ) : (
+                    guion
+                ),
         },
         c.modalidad && {
             titulo: 'Modalidad',
             ancho: 'w-[140px]',
             visible: 'hidden lg:table-cell',
             barra: 'w-20',
-            celda: (e) => (e.modalidad ? <span className="block truncate text-[#3E4A68]">{e.modalidad}</span> : guion),
+            celda: (e) =>
+                e.modalidad ? <span className="block truncate text-[#3E4A68]">{e.modalidad}</span> : c.tecnicaPorAsignar ? porAsignar : guion,
         },
         {
             titulo: 'Acudiente',

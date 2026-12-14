@@ -92,7 +92,8 @@ Route::middleware(['auth'])->group(function () {
     Route::middleware('can:ver-inscritos')->group(function () {
         Route::get('inscritos', [InscritoController::class, 'index'])->name('inscritos.index');
         Route::get('inscritos/{solicitud}', [InscritoController::class, 'show'])->whereNumber('solicitud')->name('inscritos.show');
-        Route::get('inscritos/excel/descargar', [InscritoController::class, 'excelInscritos'])->name('inscritos.excel');
+        // Lleva la EPS y los datos de la madre y el padre: con su propio permiso.
+        Route::get('inscritos/excel/descargar', [InscritoController::class, 'excelInscritos'])->middleware('can:exportar-inscritos')->name('inscritos.excel');
     });
     Route::middleware('can:matricular')->group(function () {
         Route::put('inscritos/{solicitud}/padres', [InscritoController::class, 'guardarPadres'])->whereNumber('solicitud')->name('inscritos.padres');
@@ -127,6 +128,8 @@ Route::middleware(['auth'])->group(function () {
         // Los documentos de matrícula que faltaban, marcados desde la ficha.
         Route::put('estudiantes/{estudiante}/documentos', [DatosEstudianteController::class, 'documentos'])->whereNumber('estudiante')->name('estudiantes.documentos');
         Route::put('estudiantes/{estudiante}/modalidad', [DatosEstudianteController::class, 'modalidad'])->whereNumber('estudiante')->name('estudiantes.modalidad');
+        // La técnica a varios marcados a la vez (p. ej. los de 10.º que llegan sin técnica al promover).
+        Route::post('estudiantes/modalidad', [DatosEstudianteController::class, 'modalidadVarios'])->name('estudiantes.modalidad.varios');
         Route::post('estudiantes/{estudiante}/cambiar-grupo', [DatosEstudianteController::class, 'cambiarGrupo'])->whereNumber('estudiante')->name('estudiantes.cambiar-grupo');
         // Los marcados en la lista, todos al mismo grupo o ciclo.
         Route::post('estudiantes/cambiar-grupo', [DatosEstudianteController::class, 'cambiarGrupoVarios'])->name('estudiantes.cambiar-grupo.varios');

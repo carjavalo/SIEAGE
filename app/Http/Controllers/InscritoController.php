@@ -582,6 +582,11 @@ class InscritoController extends Controller
             : back();
     }
 
+    /**
+     * Todo lo que la familia llenó en el formulario de inscripción, una fila por inscrito. Las once
+     * columnas de siempre van primero y en su lugar; lo demás sigue por secciones, como en el
+     * formulario, y al final las respuestas extra del formulario de Google importado.
+     */
     public function excelInscritos(Request $request): StreamedResponse
     {
         $inscritos = DB::table('solicitudes_inscripcion as s')
@@ -595,64 +600,125 @@ class InscritoController extends Controller
             ->get([
                 's.id', 's.estado', 's.created_at',
                 's.primer_nombre', 's.segundo_nombre', 's.primer_apellido', 's.segundo_apellido',
-                's.tipo_documento', 's.numero_documento', 's.fecha_nacimiento',
-                's.grado_id', 'g.numero as grado_numero', 'g.nombre as grado',
+                's.sexo', 's.pais_nacimiento', 's.ciudad_nacimiento', 's.fecha_nacimiento',
+                's.tipo_documento', 's.tipo_documento_otro', 's.numero_documento', 's.ciudad_expedicion',
+                's.grado_id', 'g.numero as grado_numero', 'g.nombre as grado', 's.jornada', 'sp.nombre as sede_preferida',
+                's.tipo_sangre', 's.sisben', 's.eps', 's.grupo_etnico', 's.discapacidad',
+                's.direccion', 's.barrio', 's.telefono_1', 's.telefono_2', 's.correo',
                 's.acudiente_primer_nombre', 's.acudiente_segundo_nombre', 's.acudiente_primer_apellido', 's.acudiente_segundo_apellido',
-                's.acudiente_numero_documento', 's.acudiente_telefono_1', 's.acudiente_correo',
-                'p.nombre as parentesco',
-                'sp.codigo as sede_preferida_codigo', 'sp.nombre as sede_preferida',
+                's.acudiente_fecha_nacimiento', 's.acudiente_numero_documento', 's.acudiente_ciudad_expedicion',
+                'p.nombre as parentesco', 's.acudiente_parentesco_otro', 's.acudiente_direccion', 's.acudiente_barrio',
+                's.acudiente_telefono_1', 's.acudiente_telefono_2', 's.acudiente_correo',
+                's.datos_adicionales',
             ]);
+
+        // La madre y el padre de todos, en una sola consulta. La fila sigue atada a la solicitud aun
+        // después de matricular, así que sirve para pendientes y aprobadas.
+        $padres = DB::table('padres')
+            ->whereIn('solicitud_inscripcion_id', $inscritos->pluck('id'))
+            ->get(['solicitud_inscripcion_id', 'parentesco', ...array_diff(Padre::CAMPOS, ['es_acudiente'])])
+            ->groupBy('solicitud_inscripcion_id')
+            ->map(fn ($filas) => $filas->keyBy('parentesco'));
+        $de = fn (string $parentesco) => fn ($i) => $padres->get($i->id)?->get($parentesco);
+
+        // Título => cómo sale cada inscrito. Encabezado y celdas salen de aquí: no se pueden desalinear.
+        $columnas = [
+            // Las de siempre, en su lugar.
+            'Grado' => fn ($i) => $i->grado,
+            'Nombre Estudiante' => fn ($i) => self::apellidosNombres($i->primer_apellido, $i->segundo_apellido, $i->primer_nombre, $i->segundo_nombre),
+            'Documento' => fn ($i) => $i->numero_documento,
+            'Fecha Nacimiento' => fn ($i) => self::fecha($i->fecha_nacimiento),
+            'Estado' => fn ($i) => ucfirst($i->estado),
+            'Acudiente' => fn ($i) => self::apellidosNombres($i->acudiente_primer_apellido, $i->acudiente_segundo_apellido, $i->acudiente_primer_nombre, $i->acudiente_segundo_nombre),
+            // «Otro» con lo que escribió la familia.
+            'Parentesco' => fn ($i) => $i->parentesco === 'Otro' && $i->acudiente_parentesco_otro ? "Otro: {$i->acudiente_parentesco_otro}" : $i->parentesco,
+            'Documento Acudiente' => fn ($i) => $i->acudiente_numero_documento,
+            'Teléfono Acudiente' => fn ($i) => $i->acudiente_telefono_1,
+            'Correo Acudiente' => fn ($i) => $i->acudiente_correo,
+            'Sede Preferida' => fn ($i) => $i->sede_preferida,
+
+            'Fecha Inscripción' => fn ($i) => $i->created_at ? substr((string) $i->created_at, 0, 16) : null,
+            // 1. Estudiante
+            'Tipo Documento' => fn ($i) => $i->tipo_documento === 'Otro' ? ($i->tipo_documento_otro ?: 'Otro') : $i->tipo_documento,
+            'Ciudad Expedición' => fn ($i) => $i->ciudad_expedicion,
+            'Sexo' => fn ($i) => ['F' => 'Femenino', 'M' => 'Masculino'][$i->sexo] ?? $i->sexo,
+            'País Nacimiento' => fn ($i) => $i->pais_nacimiento,
+            'Ciudad Nacimiento' => fn ($i) => $i->ciudad_nacimiento,
+            // 2. Grado y salud
+            'Jornada' => fn ($i) => $i->jornada,
+            'Tipo de Sangre' => fn ($i) => $i->tipo_sangre,
+            'SISBÉN' => fn ($i) => self::textoSisben($i->sisben),
+            'EPS' => fn ($i) => $i->eps,
+            'Grupo Étnico' => fn ($i) => $i->grupo_etnico,
+            'Discapacidad' => fn ($i) => $i->discapacidad,
+            // 3. Residencia y contacto
+            'Dirección' => fn ($i) => $i->direccion,
+            'Barrio' => fn ($i) => $i->barrio,
+            'Teléfono Principal' => fn ($i) => $i->telefono_1,
+            'Otro Teléfono' => fn ($i) => $i->telefono_2,
+            'Correo Electrónico' => fn ($i) => $i->correo,
+            // 4. Acudiente (lo que no va arriba)
+            'Fecha Nacimiento Acudiente' => fn ($i) => self::fecha($i->acudiente_fecha_nacimiento),
+            'Ciudad Expedición Acudiente' => fn ($i) => $i->acudiente_ciudad_expedicion,
+            'Dirección Acudiente' => fn ($i) => $i->acudiente_direccion,
+            'Barrio Acudiente' => fn ($i) => $i->acudiente_barrio,
+            'Otro Teléfono Acudiente' => fn ($i) => $i->acudiente_telefono_2,
+            // 5. Madre y padre
+            ...self::columnasPadre('Madre', 'Fallecida', $de('madre')),
+            ...self::columnasPadre('Padre', 'Fallecido', $de('padre')),
+        ];
+
+        // 6. Las respuestas extra del formulario de Google (vivienda, preescolar, especialidad de 10.º…):
+        // una columna por pregunta, en el orden en que aparecen.
+        $adicionales = $inscritos->mapWithKeys(fn ($i) => [$i->id => self::respuestasAdicionales($i->datos_adicionales)]);
+        $preguntas = $adicionales->flatMap(fn ($r) => array_keys($r))->unique()->values()->all();
 
         $libro = new Spreadsheet;
         $hoja = $libro->getActiveSheet();
         $hoja->setTitle('Inscritos');
 
-        $encabezados = [
-            'Grado', 'Nombre Estudiante', 'Documento', 'Fecha Nacimiento', 'Estado',
-            'Acudiente', 'Parentesco', 'Documento Acudiente', 'Teléfono', 'Correo', 'Sede Preferida',
-        ];
+        // Todo como texto: los números no pierden ceros ni se vuelven 6,7E+7, y un «=» escrito en el
+        // formulario (o en una pregunta importada) no es una fórmula.
+        $escribir = function (int $col, int $fila, mixed $valor) use ($hoja) {
+            $hoja->setCellValueExplicit(Coordinate::stringFromColumnIndex($col).$fila, (string) ($valor ?? ''), DataType::TYPE_STRING);
+        };
 
-        foreach ($encabezados as $col => $titulo) {
-            $letra = Coordinate::stringFromColumnIndex($col + 1);
-            $hoja->setCellValue("{$letra}1", $titulo);
+        $titulos = [...array_keys($columnas), ...$preguntas];
+        foreach ($titulos as $c => $titulo) {
+            $escribir($c + 1, 1, $titulo);
         }
-        $hoja->getStyle("A1:{$hoja->getHighestColumn()}1")->applyFromArray([
+        $ultima = Coordinate::stringFromColumnIndex(count($titulos));
+        $hoja->getStyle("A1:{$ultima}1")->applyFromArray([
             'font' => ['bold' => true, 'color' => ['rgb' => 'FFFFFF']],
             'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => '1E3A7B']],
         ]);
 
         $fila = 2;
         foreach ($inscritos as $inscrito) {
-            $nombre = trim("{$inscrito->primer_nombre} {$inscrito->segundo_nombre}");
-            $apellido = trim("{$inscrito->primer_apellido} {$inscrito->segundo_apellido}");
-            $acudienteNombre = trim("{$inscrito->acudiente_primer_nombre} {$inscrito->acudiente_segundo_nombre}");
-            $acudienteApellido = trim("{$inscrito->acudiente_primer_apellido} {$inscrito->acudiente_segundo_apellido}");
-
-            $datos = [
-                $inscrito->grado,
-                "{$apellido}, {$nombre}",
-                $inscrito->numero_documento ?? '',
-                $inscrito->fecha_nacimiento ?? '',
-                ucfirst($inscrito->estado),
-                "{$acudienteApellido}, {$acudienteNombre}",
-                $inscrito->parentesco ?? '',
-                $inscrito->acudiente_numero_documento ?? '',
-                $inscrito->acudiente_telefono_1 ?? '',
-                $inscrito->acudiente_correo ?? '',
-                $inscrito->sede_preferida ?? '',
-            ];
-
-            foreach ($datos as $col => $valor) {
-                $letra = Coordinate::stringFromColumnIndex($col + 1);
-                $hoja->setCellValueExplicit("{$letra}{$fila}", (string) $valor, DataType::TYPE_STRING);
+            $c = 1;
+            foreach ($columnas as $valor) {
+                $escribir($c++, $fila, $valor($inscrito));
+            }
+            foreach ($preguntas as $pregunta) {
+                $escribir($c++, $fila, $adicionales[$inscrito->id][$pregunta] ?? null);
             }
             $fila++;
         }
 
-        foreach (range(1, count($encabezados)) as $col) {
-            $letra = Coordinate::stringFromColumnIndex($col);
-            $hoja->getColumnDimension($letra)->setAutoSize(true);
+        foreach (range(1, count($columnas)) as $c) {
+            $hoja->getColumnDimension(Coordinate::stringFromColumnIndex($c))->setAutoSize(true);
         }
+        // Las preguntas importadas son largas: ancho fijo y el encabezado en varias líneas.
+        if ($preguntas) {
+            foreach (range(count($columnas) + 1, count($titulos)) as $c) {
+                $hoja->getColumnDimension(Coordinate::stringFromColumnIndex($c))->setWidth(32);
+            }
+            $desde = Coordinate::stringFromColumnIndex(count($columnas) + 1);
+            $hoja->getStyle("{$desde}1:{$ultima}1")->getAlignment()->setWrapText(true)->setVertical('top');
+        }
+        // Con tantas columnas: el encabezado y el nombre quedan fijos, y cada columna se puede filtrar.
+        $hoja->freezePane('C2');
+        $hoja->setAutoFilter("A1:{$ultima}".max(1, $fila - 1));
 
         // Directo al navegador: sin un archivo con todos los datos en la carpeta temporal del servidor.
         return response()->streamDownload(function () use ($libro) {
@@ -662,5 +728,87 @@ class InscritoController extends Controller
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             'Cache-Control' => 'no-store',
         ]);
+    }
+
+    /** «Apellidos, Nombres», como siempre ha salido en este Excel. */
+    private static function apellidosNombres(?string $apellido1, ?string $apellido2, ?string $nombre1, ?string $nombre2): string
+    {
+        return trim("{$apellido1} {$apellido2}").', '.trim("{$nombre1} {$nombre2}");
+    }
+
+    /** AAAA-MM-DD: según la base, una fecha llega con la hora (00:00:00) o sin ella. */
+    private static function fecha(?string $valor): ?string
+    {
+        return $valor ? substr($valor, 0, 10) : null;
+    }
+
+    /** Como en la ficha: «No tiene», «Nivel 1» (SISBÉN III) o «Grupo A» (SISBÉN IV). */
+    private static function textoSisben(?string $valor): string
+    {
+        return match (true) {
+            $valor === null || $valor === '' => '',
+            $valor === 'ninguno' => 'No tiene',
+            (bool) preg_match('/^[A-D]$/', $valor) => "Grupo {$valor}",
+            default => "Nivel {$valor}",
+        };
+    }
+
+    /**
+     * Las respuestas extra de una inscripción importada ([{pregunta, respuesta}]), por pregunta. Si la
+     * misma pregunta sale dos veces, van juntas.
+     *
+     * @return array<string, string>
+     */
+    private static function respuestasAdicionales(?string $json): array
+    {
+        $respuestas = [];
+        foreach ((array) json_decode((string) $json, true) as $r) {
+            $pregunta = trim((string) (is_array($r) ? ($r['pregunta'] ?? '') : ''));
+            if ($pregunta === '') {
+                continue;
+            }
+            $respuesta = $r['respuesta'] ?? '';
+            $respuesta = is_scalar($respuesta) ? trim((string) $respuesta) : json_encode($respuesta, JSON_UNESCAPED_UNICODE);
+            $respuestas[$pregunta] = isset($respuestas[$pregunta]) ? "{$respuestas[$pregunta]}; {$respuesta}" : $respuesta;
+        }
+
+        return $respuestas;
+    }
+
+    /**
+     * Las columnas de la madre o el padre. Fallecido o desconocido se dice en la columna del nombre y lo
+     * demás va vacío; si aún no se ha registrado, todo vacío.
+     *
+     * @param  \Closure(object): ?object  $de  la fila de padres de cada inscrito
+     * @return array<string, \Closure(object): ?string>
+     */
+    private static function columnasPadre(string $rol, string $fallecido, \Closure $de): array
+    {
+        $registrado = fn (\Closure $dato) => fn ($i) => ($p = $de($i)) && $p->situacion === 'registrado' ? $dato($p) : null;
+
+        return [
+            $rol => fn ($i) => match ($de($i)?->situacion) {
+                null => null,
+                'registrado' => self::nombrePadre($de($i)),
+                'fallecido' => $fallecido,
+                default => 'No registra',
+            },
+            "Documento {$rol}" => $registrado(fn ($p) => trim("{$p->tipo_documento} {$p->numero_documento}")),
+            "Fecha Nacimiento {$rol}" => $registrado(fn ($p) => self::fecha($p->fecha_nacimiento)),
+            "Teléfono {$rol}" => $registrado(fn ($p) => $p->telefono),
+            "Correo {$rol}" => $registrado(fn ($p) => $p->correo),
+            "Ocupación {$rol}" => $registrado(fn ($p) => $p->ocupacion),
+            "Dirección {$rol}" => $registrado(fn ($p) => $p->direccion),
+            "Barrio {$rol}" => $registrado(fn ($p) => $p->barrio),
+        ];
+    }
+
+    /** «Apellidos, Nombres»; si falta una de las dos partes, sin la coma. */
+    private static function nombrePadre(object $p): string
+    {
+        $nombre = trim("{$p->primer_nombre} {$p->segundo_nombre}");
+        $apellido = trim("{$p->primer_apellido} {$p->segundo_apellido}");
+
+        return $apellido && $nombre ? "{$apellido}, {$nombre}" : trim("{$apellido} {$nombre}");
     }
 }

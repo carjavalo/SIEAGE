@@ -5,15 +5,17 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { type Estudiante, type GrupoDestino } from '@/lib/estudiantes';
 import { cn } from '@/lib/utils';
 import { router } from '@inertiajs/react';
-import { ArrowUpRight, LoaderCircle, TrendingUp, X } from 'lucide-react';
+import { ArrowUpRight, GraduationCap, LoaderCircle, TrendingUp, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { sileo } from 'sileo';
 
 /** Un grupo del año que se ve (en curso o planeado) al que se puede pasar a los marcados (EstudianteController::gruposParaCambiar). */
-type GrupoCambio = { id: number; codigo: string; grado_id: number; grado: string; grado_numero: number; ciclo: boolean };
+type GrupoCambio = { id: number; codigo: string; grado_id: number; grado: string; grado_numero: number; jornada?: string | null; ciclo: boolean };
 type SedeCambio = { id: number; codigo: string; nombre: string; grupos: GrupoCambio[] };
 
 const plural = (n: number, uno: string, varios: string) => (n === 1 ? `1 ${uno}` : `${n} ${varios}`);
+/** «6-2 · Tarde»: el grupo con su jornada (los marcados toman la del grupo). */
+const conJornada = (g: { codigo: string; jornada?: string | null }) => (g.jornada ? `${g.codigo} · ${g.jornada}` : g.codigo);
 const claseSelect = 'w-full rounded-lg border border-[#D3DDF3] px-3 py-2 text-[14px] focus:ring-2 focus:ring-[#1E3A7B] focus:outline-none';
 
 /**
@@ -66,6 +68,7 @@ export function BarraSeleccion({
     marcados,
     puedePromover,
     puedeCambiar,
+    tecnicas = null,
     gruposDestino,
     enSabatina,
     onLimpiar,
@@ -74,6 +77,8 @@ export function BarraSeleccion({
     marcados: Estudiante[];
     puedePromover: boolean;
     puedeCambiar: boolean;
+    /** En 10.º y 11.º (no en los ciclos): las técnicas para asignarla a todos los marcados. Sin ella, null. */
+    tecnicas?: { id: number; nombre: string }[] | null;
     /** Grupos del grado siguiente en el año siguiente (para promoverlos todos a uno). */
     gruposDestino: GrupoDestino[];
     enSabatina: boolean;
@@ -85,8 +90,8 @@ export function BarraSeleccion({
     // Lo que muestra el diálogo, con los marcados de cuando se abrió. Se guarda aparte de
     // `abierto` para que no se vacíe mientras se cierra (si no, queda un recuadro en blanco
     // que tapa los clics hasta que termina de cerrarse).
-    const [accion, setAccion] = useState<{ tipo: 'promover' | 'cambiar'; marcados: Estudiante[]; vez: number } | null>(null);
-    const abrir = (tipo: 'promover' | 'cambiar') => {
+    const [accion, setAccion] = useState<{ tipo: Accion; marcados: Estudiante[]; vez: number } | null>(null);
+    const abrir = (tipo: Accion) => {
         setAccion((antes) => ({ tipo, marcados, vez: (antes?.vez ?? 0) + 1 }));
         setAbierto(true);
     };
@@ -131,6 +136,17 @@ export function BarraSeleccion({
                             Cambiar de grupo o ciclo
                         </button>
                     )}
+                    {tecnicas && (
+                        <button
+                            type="button"
+                            onClick={() => abrir('tecnica')}
+                            disabled={ocupado}
+                            className={cn(boton, 'bg-white text-[#1E3A7B] ring-1 ring-[#C4D2F1] hover:bg-[#F7F9FD] disabled:opacity-60')}
+                        >
+                            <GraduationCap className="size-4" />
+                            Asignar técnica
+                        </button>
+                    )}
                     <button
                         type="button"
                         onClick={onLimpiar}
@@ -169,13 +185,27 @@ export function BarraSeleccion({
                             onCancelar={() => setAbierto(false)}
                         />
                     )}
+                    {accion?.tipo === 'tecnica' && (
+                        <TecnicaMarcados
+                            key={accion.vez}
+                            anio={anio}
+                            marcados={accion.marcados}
+                            tecnicas={tecnicas ?? []}
+                            enviando={ocupado}
+                            onEnviando={setOcupado}
+                            onListo={listo}
+                            onCancelar={() => setAbierto(false)}
+                        />
+                    )}
                 </DialogContent>
             </Dialog>
         </>
     );
 }
 
-/** Lo que comparten los dos diálogos: si se está guardando (lo lleva la barra) y qué hacer al terminar. */
+type Accion = 'promover' | 'cambiar' | 'tecnica';
+
+/** Lo que comparten los diálogos: si se está guardando (lo lleva la barra) y qué hacer al terminar. */
 type PropsAccion = {
     marcados: Estudiante[];
     enviando: boolean;
@@ -235,7 +265,7 @@ function PromoverMarcados({
                         <option value="">Cada uno a su mismo grupo (automático)</option>
                         {gruposDestino.map((g) => (
                             <option key={g.id} value={g.id}>
-                                Todos al {g.codigo} ({g.sede})
+                                Todos al {conJornada(g)} ({g.sede})
                             </option>
                         ))}
                     </select>
@@ -361,7 +391,7 @@ function CambiarMarcados({ anio, marcados, enviando, onEnviando, onListo, onCanc
                                         .filter((g) => g.grado_id === id)
                                         .map((g) => (
                                             <option key={g.id} value={g.id}>
-                                                {g.codigo} ({g.sede})
+                                                {conJornada(g)} ({g.sede})
                                             </option>
                                         ))}
                                 </optgroup>
@@ -408,6 +438,85 @@ function CambiarMarcados({ anio, marcados, enviando, onEnviando, onListo, onCanc
                 >
                     {enviando && <LoaderCircle className="size-4 animate-spin" />}
                     Cambiar {plural(activos.length, 'estudiante', 'estudiantes')}
+                </button>
+            </div>
+        </>
+    );
+}
+
+/** La técnica (media técnica) a todos los marcados activos, en el año que se ve: p. ej. los de 10.º recién promovidos. */
+function TecnicaMarcados({
+    anio,
+    marcados,
+    tecnicas,
+    enviando,
+    onEnviando,
+    onListo,
+    onCancelar,
+}: PropsAccion & { anio: number; tecnicas: { id: number; nombre: string }[] }) {
+    const [tecnica, setTecnica] = useState('');
+    const activos = marcados.filter((e) => e.estado === 'activo');
+    const fuera = marcados.length - activos.length;
+    const sinTecnica = activos.filter((e) => !e.modalidad).length;
+
+    const asignar = () => {
+        router.post(
+            '/estudiantes/modalidad',
+            { estudiantes: activos.map((e) => e.id), anio, modalidad_id: tecnica === 'quitar' ? null : Number(tecnica) },
+            {
+                preserveScroll: true,
+                preserveState: true,
+                onStart: () => onEnviando(true),
+                onFinish: () => onEnviando(false),
+                onSuccess: (pagina) => {
+                    const flash = (pagina.props as { flash?: { success?: string | null } }).flash;
+                    sileo.success({ title: 'Técnica guardada', description: flash?.success ?? undefined });
+                    onListo();
+                },
+                onError: (errores) => sileo.error({ title: 'No se cambió a nadie', description: Object.values(errores)[0] as string }),
+            },
+        );
+    };
+
+    return (
+        <>
+            <DialogHeader>
+                <DialogTitle className="text-xl font-semibold">Asignar técnica</DialogTitle>
+                <DialogDescription className="text-[#56627F]">
+                    La técnica que elijas queda para {plural(activos.length, 'estudiante marcado', 'estudiantes marcados')} en {anio}
+                    {sinTecnica > 0 && activos.length > 1 && ` (${sinTecnica} aún sin técnica)`}. Queda en el historial de cada uno.
+                    {fuera > 0 && ` ${plural(fuera, 'no está activo', 'no están activos')}: no se cambia${fuera === 1 ? '' : 'n'}.`}
+                </DialogDescription>
+            </DialogHeader>
+
+            <div>
+                <label htmlFor="tecnica-marcados" className="mb-1.5 block text-[13px] font-semibold text-[#16223F]">
+                    Técnica
+                </label>
+                <select
+                    id="tecnica-marcados"
+                    value={tecnica}
+                    onChange={(e) => setTecnica(e.target.value)}
+                    disabled={enviando}
+                    className={claseSelect}
+                >
+                    <option value="">Elige la técnica...</option>
+                    {tecnicas.map((t) => (
+                        <option key={t.id} value={t.id}>
+                            {t.nombre}
+                        </option>
+                    ))}
+                    <option value="quitar">Quitar la técnica (queda por asignar)</option>
+                </select>
+            </div>
+
+            <div className="flex justify-end gap-2">
+                <button type="button" onClick={onCancelar} disabled={enviando} className={botonSecundario}>
+                    Cancelar
+                </button>
+                <button type="button" onClick={asignar} disabled={enviando || !tecnica || activos.length === 0} className={botonPrimario}>
+                    {enviando && <LoaderCircle className="size-4 animate-spin" />}
+                    Guardar para {plural(activos.length, 'estudiante', 'estudiantes')}
                 </button>
             </div>
         </>

@@ -97,6 +97,10 @@ class AlcanceGradosTest extends TestCase
         $this->actingAs($profe)->post('/promociones', ['anio' => 2026])->assertSessionHasErrors('grado_id');
         $this->actingAs($profe)->post('/promociones', ['anio' => 2026, 'sede' => 'AA', 'grado_id' => $this->primero])->assertNotFound();
         $this->actingAs($profe)->get('/informes/matricula/excel?anio=2026&sede=AA')->assertForbidden();
+        // El botón del libro solo ofrece la sede que ve entera.
+        $this->actingAs($profe)->get('/estudiantes?anio=2026')->assertInertia(fn ($page) => $page->where('libroSedes', ['BB']));
+        $this->actingAs($profe)->get('/informes/matricula?anio=2026')->assertInertia(fn ($page) => $page->where('libroSedes', ['BB']));
+        $this->actingAs($profe)->get('/informes/matricula/excel?anio=2026&sede=BB')->assertOk();
     }
 
     public function test_en_usuarios_se_marcan_sede_y_grados()

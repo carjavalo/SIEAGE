@@ -1,6 +1,13 @@
+import { puede } from '@/lib/permisos';
+import { type SharedData } from '@/types';
+import { usePage } from '@inertiajs/react';
 import { FileSpreadsheet } from 'lucide-react';
 
+/** El Excel lleva todo lo del formulario (salud, residencia, madre y padre): solo con su permiso. */
 export function ExportarInscritos() {
+    const { auth } = usePage<SharedData>().props;
+    if (!puede(auth, 'exportar-inscritos')) return null;
+
     return (
         <a
             href="/inscritos/excel/descargar"
@@ -12,4 +19,3 @@ export function ExportarInscritos() {
         </a>
     );
 }
-

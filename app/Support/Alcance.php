@@ -159,6 +159,31 @@ final class Alcance
         return ! collect(self::grupos($user))->contains(fn ($grados) => isset($grados[(int) $gradoId]));
     }
 
+    /**
+     * Si ve la sede entera (todos sus grados): el libro de matrícula de la sede trae todos los
+     * grupos, así que no es para quien solo tiene algunos grados o grupos marcados en ella.
+     */
+    public static function veSedeCompleta(?User $user, int|string|null $sedeId): bool
+    {
+        return self::puedeVerSede($user, $sedeId) && ! isset(self::grados($user)[(int) $sedeId]);
+    }
+
+    /**
+     * Los códigos de las sedes que ve enteras (las de su libro de matrícula).
+     *
+     * @return list<string>
+     */
+    public static function sedesCompletas(?User $user): array
+    {
+        $permitidas = self::sedes($user);
+
+        return DB::table('sedes')
+            ->when($permitidas !== null, fn ($q) => $q->whereIn('id', $permitidas))
+            ->get(['id', 'codigo'])
+            ->filter(fn ($s) => self::veSedeCompleta($user, $s->id))
+            ->pluck('codigo')->values()->all();
+    }
+
     /** Las sedes donde puede ver ese grado (null = todas). */
     public static function sedesDelGrado(?User $user, ?int $gradoId): ?array
     {

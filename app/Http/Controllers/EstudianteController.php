@@ -129,7 +129,8 @@ class EstudianteController extends Controller
             ->orderBy('e.nombre_completo')
             ->get([
                 'e.id', 'e.nombre_completo as nombre', 'e.tipo_documento', 'e.numero_documento', 'e.genero',
-                'm.grupo_id', 'g.codigo as grupo', 's.nombre as sede', 's.codigo as sede_codigo', 'm.jornada', 'mo.nombre as modalidad',
+                'm.grupo_id', 'g.codigo as grupo', 's.nombre as sede', 's.codigo as sede_codigo',
+                DB::raw('coalesce(m.jornada, g.jornada) as jornada'), 'mo.nombre as modalidad',
                 'm.condicion', 'm.estado', 'a.nombre_completo as acudiente',
                 DB::raw('coalesce(a.telefono_celular, a.telefono_fijo) as telefono'),
                 'gsig.codigo as promovido_a', 'e.fecha_nacimiento', 'gr.numero as grado_numero',
@@ -154,8 +155,8 @@ class EstudianteController extends Controller
                 ->tap(fn ($q) => Alcance::filtrar($q, $request->user(), 'g.sede_id', 'g.grado_id'))
                 ->orderBy('s.codigo')
                 ->orderBy('g.numero')
-                ->get(['g.id', 'g.codigo', 'g.sede_id', 's.nombre as sede'])
-                ->map(fn ($g) => ['id' => $g->id, 'codigo' => $g->codigo, 'sede_id' => (int) $g->sede_id, 'sede' => $g->sede])
+                ->get(['g.id', 'g.codigo', 'g.sede_id', 's.nombre as sede', 'g.jornada'])
+                ->map(fn ($g) => ['id' => $g->id, 'codigo' => $g->codigo, 'sede_id' => (int) $g->sede_id, 'sede' => $g->sede, 'jornada' => $g->jornada])
                 ->values()
             : collect();
 
@@ -178,8 +179,12 @@ class EstudianteController extends Controller
             // Grupos del grado siguiente (año siguiente) para promover un grupo completo a uno elegido.
             'gruposDestino' => $gruposDestino,
             'estudiantes' => $estudiantes,
+            // Las técnicas que se ofrecen, para asignarla a varios marcados de 10.º u 11.º.
+            'modalidades' => fn () => DB::table('modalidades')->where('activa', true)->orderBy('nombre')->get(['id', 'nombre']),
             // Con todas las sedes se ofrece "Todas las sedes"; con algunas, solo esas.
             'todasLasSedes' => $permitidas === null,
+            // Las sedes cuyo libro de matrícula en Excel puede bajar (con el permiso de informes, las que ve enteras).
+            'libroSedes' => $request->user()?->can('informes') ? Alcance::sedesCompletas($request->user()) : [],
             'busqueda' => Inertia::optional(fn () => $this->buscar((string) $request->query('q'), $anio?->id, $request->user())),
             // Ficha del estudiante seleccionado (?ver=ID), que se muestra al lado
             // de la lista sin salir de la página. Solo se consulta si hay uno.
@@ -199,20 +204,9 @@ class EstudianteController extends Controller
         $ficha = $this->ficha($estudiante, $request->integer('anio') ?: null);
         abort_if(! $ficha, 404);
 
-        // Como en la constancia (es la ficha de matrícula que se imprime): en el año planeado, lo que la
-        // proyección de cupos aún no decide sale «Por asignar» (6.º: grupo y jornada; 10.º: la técnica)…
-        if ($a = $ficha['actual']) {
-            $a = clone $a;
-            $planeado = $a->estado_anio === 'planeado';
-            if ($planeado && (int) $a->grado_numero === 6) {
-                $a->grupo = $a->jornada = Constancias::POR_ASIGNAR;
-            }
-            if ($planeado && (int) $a->grado_numero === 10) {
-                $a->modalidad = Constancias::POR_ASIGNAR;
-            }
-            $ficha['actual'] = $a;
-        }
-        // …y el correo: si no tiene, el que dio la familia al inscribirse.
+        // Como en la constancia, lo que aún falta en el año planeado sale «Por asignar»: lo dice
+        // actual.por_asignar (ver ficha()); grupo, jornada y técnica van con su valor real.
+        // El correo: si no tiene, el que dio la familia al inscribirse.
         if (! filled($ficha['estudiante']->correo)) {
             $inscripcion = DB::table('solicitudes_inscripcion')->where('numero_documento', $ficha['estudiante']->numero_documento)
                 ->orderByDesc('id')->first(['correo', 'acudiente_correo']);
@@ -267,6 +261,8 @@ class EstudianteController extends Controller
                     'grado_id' => $g->grado_id,
                     'grado' => $g->grado_nombre,
                     'grado_numero' => (int) $g->grado_numero,
+                    // Para ver la jornada al elegir el grupo (de él la toma el estudiante).
+                    'jornada' => $g->jornada,
                     // Un ciclo de la jornada sabatina («Ciclo VI»): va aparte de los grados.
                     'ciclo' => $g->jornada === Ciclos::JORNADA,
                 ])->values(),
@@ -302,7 +298,9 @@ class EstudianteController extends Controller
             ->orderByDesc('al.anio')
             ->get([
                 'm.id', 'al.anio', 'al.estado as estado_anio', 'gr.id as grado_id', 'gr.nombre as grado', 'gr.numero as grado_numero', 'g.codigo as grupo',
-                's.nombre as sede', 's.codigo as sede_codigo', 'm.sede_id', 'm.grupo_id', 'm.anio_lectivo_id', 'm.jornada', 'mo.nombre as modalidad',
+                's.nombre as sede', 's.codigo as sede_codigo', 'm.sede_id', 'm.grupo_id', 'm.anio_lectivo_id',
+                // La jornada efectiva: la de la matrícula o, si no la tiene anotada, la de su grupo.
+                DB::raw('coalesce(m.jornada, g.jornada) as jornada'), 'mo.nombre as modalidad',
                 'm.fecha_matricula', 'm.condicion', 'm.estado', 'm.es_historico', 'm.observaciones',
                 'm.fecha_retiro', 'm.motivo_retiro', 'm.resultado',
             ]);
@@ -310,6 +308,10 @@ class EstudianteController extends Controller
         $actual = ($anio ? $historia->firstWhere('anio', $anio) : null)
             ?? $historia->firstWhere('estado_anio', '<>', 'planeado')
             ?? $historia->first();
+        // En el año planeado, lo que aún falta (6.º: grupo y jornada; 10.º: la técnica) se muestra «Por asignar».
+        if ($actual) {
+            $actual->por_asignar = Constancias::porAsignar($actual);
+        }
         // El año planeado (después de promover) entra en la historia solo cuando es el que se está viendo;
         // si no, se muestra aparte, como «Año siguiente».
         $historia = $historia->reject(fn ($h) => $h->estado_anio === 'planeado' && $h->id !== $actual?->id)->values();
@@ -345,12 +347,14 @@ class EstudianteController extends Controller
             ->join('grados as gr', 'gr.id', '=', 'm.grado_id')
             ->join('sedes as s', 's.id', '=', 'm.sede_id')
             ->leftJoin('grupos as g', 'g.id', '=', 'm.grupo_id')
+            ->leftJoin('modalidades as mo', 'mo.id', '=', 'm.modalidad_id')
             ->where('m.estudiante_id', $alumno->id)
             ->where('al.estado', 'planeado')
             // Solo si es posterior al que se está viendo (viendo 2027, no hay «año siguiente» que mostrar).
             ->where('al.anio', '>', $actual?->anio ?? 0)
             ->orderBy('al.anio')
-            ->first(['al.anio', 'gr.id as grado_id', 'gr.nombre as grado', 'g.codigo as grupo', 's.nombre as sede', 's.codigo as sede_codigo', 'm.jornada', 'm.condicion']);
+            ->first(['al.anio', 'gr.id as grado_id', 'gr.nombre as grado', 'g.codigo as grupo', 's.nombre as sede', 's.codigo as sede_codigo',
+                DB::raw('coalesce(m.jornada, g.jornada) as jornada'), 'm.condicion', 'mo.nombre as modalidad']);
 
         $novedades = $actual
             ? DB::table('novedades_matricula as n')

@@ -20,6 +20,27 @@ class Constancias
     public const POR_ASIGNAR = 'Por asignar';
 
     /**
+     * Lo que todavía falta en una matrícula del año planeado: en 6.º (llegan de primaria sin grupo; los
+     * grupos se arman con la proyección de cupos) el grupo y la jornada, y en 10.º la técnica. Solo si de
+     * verdad falta: lo que ya se asignó en Estudiantes sale tal cual. La jornada es la efectiva (la de la
+     * matrícula o, si no tiene, la de su grupo); los ciclos sabatinos no llevan técnica.
+     *
+     * @param  object  $m  con estado_anio, grado_numero, grupo, jornada y modalidad
+     * @return array{grupo: bool, jornada: bool, tecnica: bool}
+     */
+    public static function porAsignar(object $m): array
+    {
+        $planeado = $m->estado_anio === 'planeado';
+        $grado = (int) $m->grado_numero;
+
+        return [
+            'grupo' => $planeado && $grado === Promocion::GRADO_SIN_GRUPO && $m->grupo === null,
+            'jornada' => $planeado && $grado === Promocion::GRADO_SIN_GRUPO && $m->jornada === null,
+            'tecnica' => $planeado && $grado === Promocion::GRADO_TECNICA && $m->modalidad === null && $m->jornada !== Ciclos::JORNADA,
+        ];
+    }
+
+    /**
      * @param  list<int>  $matriculas  en el orden en que deben salir
      * @return list<array<string, mixed>>
      */
@@ -41,7 +62,7 @@ class Constancias
             ->get([
                 'm.id', 'm.consecutivo', 'm.estudiante_id', 'al.anio', 'al.estado as estado_anio', 'm.fecha_matricula', 'gr.numero as grado_numero',
                 'gr.nombre as grado', 'g.codigo as grupo', 's.nombre as sede',
-                'm.jornada', 'mo.nombre as modalidad', 'm.condicion', 'm.observaciones',
+                DB::raw('coalesce(m.jornada, g.jornada) as jornada'), 'mo.nombre as modalidad', 'm.condicion', 'm.observaciones',
                 'e.nombre_completo as nombre', 'e.tipo_documento', 'e.numero_documento', 'e.correo',
             ])
             ->keyBy('id');
@@ -91,11 +112,8 @@ class Constancias
                 $m = $filas[$id];
                 $a = $acudientes->get($m->estudiante_id);
                 $inscripcion = $deInscripcion->get($m->numero_documento);
-                // En el año planeado (la proyección de cupos), lo que todavía no está decidido sale «Por
-                // asignar»: en 6.º (vienen de las sedes de primaria) el grupo y la jornada; en 10.º, la técnica.
-                $planeado = $m->estado_anio === 'planeado';
-                $sinGrupo = $planeado && (int) $m->grado_numero === 6;
-                $sinTecnica = $planeado && (int) $m->grado_numero === 10;
+                // En el año planeado, lo que aún falta sale «Por asignar» (ver porAsignar()).
+                $falta = self::porAsignar($m);
 
                 return [
                     'id' => $m->id,
@@ -109,10 +127,10 @@ class Constancias
                         'nombre' => $m->nombre,
                         'documento' => trim("{$m->tipo_documento} {$m->numero_documento}"),
                         'grado' => $m->grado,
-                        'grupo' => $sinGrupo ? self::POR_ASIGNAR : $m->grupo,
+                        'grupo' => $falta['grupo'] ? self::POR_ASIGNAR : $m->grupo,
                         'sede' => $m->sede,
-                        'jornada' => $sinGrupo ? self::POR_ASIGNAR : $m->jornada,
-                        'modalidad' => $sinTecnica ? self::POR_ASIGNAR : $m->modalidad,
+                        'jornada' => $falta['jornada'] ? self::POR_ASIGNAR : $m->jornada,
+                        'modalidad' => $falta['tecnica'] ? self::POR_ASIGNAR : $m->modalidad,
                         'condicion' => $m->condicion,
                     ],
                     'acudiente' => $a ? [

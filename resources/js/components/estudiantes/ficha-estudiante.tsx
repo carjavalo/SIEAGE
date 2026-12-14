@@ -8,7 +8,7 @@ import { OrigenPromocion, PromocionEstudiante, puedePromover } from '@/component
 import { CambiarGrupo } from '@/components/estudiantes/cambiar-grupo';
 import { Bloque, ContenidoFicha, PanelFicha, Sep, TarjetaContacto } from '@/components/ficha';
 import { DevolverAInscritos } from '@/components/inscritos/devolver';
-import { type FichaDetalle, type Grado, edad, fecha, parentescoDe } from '@/lib/estudiantes';
+import { type FichaDetalle, type Grado, edad, fecha, llevaTecnica, oPorAsignar, parentescoDe } from '@/lib/estudiantes';
 import { cn } from '@/lib/utils';
 import { type SharedData } from '@/types';
 import { Link, usePage } from '@inertiajs/react';
@@ -146,29 +146,30 @@ function Contenido({ ficha, ...resto }: Omit<Props, 'ficha' | 'abierta' | 'panel
                         <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px] text-[#16223F]">
                             <span>{m.grado}</span>
                             <Sep />
-                            <b className="font-semibold">{m.grupo ?? '—'}</b>
+                            <b className="font-semibold">{oPorAsignar(m.grupo, m.por_asignar?.grupo) ?? '—'}</b>
                             <Sep />
                             <span className="inline-flex items-center gap-1.5">
                                 <PuntoSede codigo={m.sede_codigo} />
                                 {m.sede}
                             </span>
-                            {m.jornada && (
+                            {oPorAsignar(m.jornada, m.por_asignar?.jornada) && (
                                 <>
                                     <Sep />
-                                    <span>{m.jornada}</span>
+                                    <span>{m.jornada ?? 'Jornada por asignar'}</span>
                                 </>
                             )}
-                            {m.modalidad && (
+                            {(m.modalidad || (llevaTecnica(m) && m.por_asignar?.tecnica)) && (
                                 <>
                                     <Sep />
-                                    <span>{m.modalidad}</span>
+                                    <span>{m.modalidad ? `Técnica: ${m.modalidad}` : 'Técnica por asignar'}</span>
                                 </>
                             )}
                         </p>
                         <p className="mt-1 text-[14px] text-[#56627F]">
                             Matriculado el {fecha(m.fecha_matricula) ?? '—'} <Sep /> Nació el {fecha(e.fecha_nacimiento) ?? '—'}
                         </p>
-                        {editable && (
+                        {/* La técnica es de 10.º y 11.º (no de los ciclos); si ya tenía una (dato viejo), se puede corregir igual. */}
+                        {editable && (llevaTecnica(m) || m.modalidad) && (
                             <div className="mt-2">
                                 <EditarModalidad estudianteId={e.id} matriculaId={m.id} modalidad={m.modalidad} opciones={ficha.modalidades ?? []} />
                             </div>
@@ -210,10 +211,13 @@ function Contenido({ ficha, ...resto }: Omit<Props, 'ficha' | 'abierta' | 'panel
                         <CambiarGrupo
                             estudianteId={e.id}
                             nombre={e.nombre_completo}
-                            grupoActual={m.grupo ?? m.grado}
+                            grupoActual={m.grupo ?? `${m.grado} sin grupo`}
+                            sinGrupo={!m.grupo}
                             sedeActual={m.sede}
                             grupos={ficha.sedes.flatMap((s) => s.grupos.map((g) => ({ ...g, sede: s.codigo, sede_id: s.id })))}
                             gradoActual={m.grado_id}
+                            gradoNombre={m.grado}
+                            anio={m.anio}
                         />
                     </Bloque>
                 )}

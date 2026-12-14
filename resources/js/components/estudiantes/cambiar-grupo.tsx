@@ -11,17 +11,34 @@ export function CambiarGrupo({
     estudianteId,
     nombre,
     grupoActual,
+    sinGrupo = false,
     sedeActual,
     grupos,
     gradoActual,
+    gradoNombre,
+    anio,
     className,
 }: {
     estudianteId: number;
     nombre: string;
     grupoActual: string;
+    /** Aún no tiene grupo (6.º recién promovido): se le asigna uno y toma su jornada. */
+    sinGrupo?: boolean;
     sedeActual: string;
-    grupos: Array<{ id: number; codigo: string; sede: string; sede_id: number; grado_id: number; grado: string; grado_numero: number; ciclo: boolean }>;
+    grupos: Array<{
+        id: number;
+        codigo: string;
+        sede: string;
+        sede_id: number;
+        grado_id: number;
+        grado: string;
+        grado_numero: number;
+        jornada?: string | null;
+        ciclo: boolean;
+    }>;
     gradoActual: number;
+    gradoNombre?: string;
+    anio?: number;
     className?: string;
 }) {
     const [abierto, setAbierto] = useState(false);
@@ -42,13 +59,20 @@ export function CambiarGrupo({
         .sort((a, b) => a.grado_numero - b.grado_numero || a.codigo.localeCompare(b.codigo));
     const regulares = gruposDeLaSede.filter((g) => !g.ciclo);
     const ciclos = gruposDeLaSede.filter((g) => g.ciclo);
-    const gradosDeLaSede = Array.from(new Set(regulares.map((g) => g.grado_id))).map((id) => {
-        const g = regulares.find((x) => x.grado_id === id)!;
-        return { id, nombre: g.grado, numero: g.grado_numero, grupos: regulares.filter((x) => x.grado_id === id) };
-    });
+    const gradosDeLaSede = Array.from(new Set(regulares.map((g) => g.grado_id)))
+        .map((id) => {
+            const g = regulares.find((x) => x.grado_id === id)!;
+            return { id, nombre: g.grado, numero: g.grado_numero, grupos: regulares.filter((x) => x.grado_id === id) };
+        })
+        // Su propio grado primero: es lo que casi siempre se elige.
+        .sort((a, b) => Number(b.id === gradoActual) - Number(a.id === gradoActual));
     const hayCiclos = grupos.some((g) => g.ciclo);
     // Si ya está en un ciclo, su grado no es «el grado actual» de la lista de grupos.
     const enCiclo = grupos.some((g) => g.ciclo && g.codigo === grupoActual);
+    // Sin grupo y sin grupos de su grado ese año: primero hay que crearlos en Sedes (si no, se elegiría otro grado).
+    const faltanGruposDelGrado = sinGrupo && !grupos.some((g) => !g.ciclo && g.grado_id === gradoActual);
+    // Cada grupo con su jornada: el estudiante toma la del grupo.
+    const etiqueta = (g: (typeof grupos)[number]) => `${g.codigo}${g.jornada && !g.ciclo ? ` · ${g.jornada}` : ''} (${g.sede})`;
 
     const cambiar = () => {
         if (!grupoId || !razon.trim()) return;
@@ -82,18 +106,34 @@ export function CambiarGrupo({
                 )}
             >
                 <TrendingUp className="size-4" />
-                Cambiar de grupo, grado o sede
+                {sinGrupo ? 'Asignar grupo y jornada' : 'Cambiar de grupo, grado o sede'}
             </button>
 
             <Dialog open={abierto} onOpenChange={(v) => !enviando && setAbierto(v)}>
                 <DialogContent className={dialogo}>
                     <DialogHeader>
-                        <DialogTitle className="text-xl font-semibold">Cambiar de grupo, {hayCiclos ? 'ciclo, ' : ''}grado o sede</DialogTitle>
+                        <DialogTitle className="text-xl font-semibold">
+                            {sinGrupo ? 'Asignar grupo y jornada' : `Cambiar de grupo, ${hayCiclos ? 'ciclo, ' : ''}grado o sede`}
+                        </DialogTitle>
                         <DialogDescription className="text-[#56627F]">
-                            {nombre} está en <b className="font-semibold text-[#16223F]">{grupoActual}</b> ({sedeActual}). Elige el nuevo{' '}
-                            {hayCiclos ? 'grupo o ciclo' : 'grupo'}, que puede ser de otro grado o sede.
+                            {sinGrupo ? (
+                                <>
+                                    {nombre} aún no tiene grupo ({sedeActual}). Elige su grupo: la jornada es la del grupo.
+                                </>
+                            ) : (
+                                <>
+                                    {nombre} está en <b className="font-semibold text-[#16223F]">{grupoActual}</b> ({sedeActual}). Elige el nuevo{' '}
+                                    {hayCiclos ? 'grupo o ciclo' : 'grupo'}, que puede ser de otro grado o sede.
+                                </>
+                            )}
                         </DialogDescription>
                     </DialogHeader>
+                    {faltanGruposDelGrado && (
+                        <p className="rounded-[12px] bg-[#FFF6E5] px-3 py-2 text-[13.5px] leading-snug text-[#7A4B00]">
+                            Aún no hay grupos de {gradoNombre ?? 'su grado'}
+                            {anio ? ` en ${anio}` : ''}: créalos primero en Sedes, con su jornada y cupo.
+                        </p>
+                    )}
                     <div className="space-y-4">
                         <div>
                             <label className="block text-sm font-semibold text-[#16223F] mb-2">Sede</label>
@@ -127,7 +167,7 @@ export function CambiarGrupo({
                                     <optgroup key={gr.id} label={gr.nombre + (gr.id === gradoActual && !enCiclo ? ' (grado actual)' : '')}>
                                         {gr.grupos.map((g) => (
                                             <option key={g.id} value={g.id}>
-                                                {g.codigo} ({g.sede})
+                                                {etiqueta(g)}
                                             </option>
                                         ))}
                                     </optgroup>
@@ -136,7 +176,7 @@ export function CambiarGrupo({
                                     <optgroup label="Jornada sabatina (ciclos)">
                                         {ciclos.map((g) => (
                                             <option key={g.id} value={g.id}>
-                                                {g.codigo} ({g.sede})
+                                                {etiqueta(g)}
                                             </option>
                                         ))}
                                     </optgroup>

@@ -435,10 +435,13 @@ export function BotonDeshacer({
                         <DialogTitle className="text-xl font-semibold">
                             {esAnioEnCurso ? `Deshacer la promoción al año ${anio + 1}` : `Deshacer la promoción a ${anio}`}
                         </DialogTitle>
-                        <DialogDescription className="text-[#56627F]">
-                            {esAnioEnCurso
-                                ? `Borra las matrículas que la promoción creó en ${anio + 1} y vuelve a dejar activos a los estudiantes en ${anio}. No toca a los inscritos nuevos de ${anio + 1} ni a quien se deshabilitó a mano. A los reprobados se les borra la matrícula en que repetían.`
-                                : `Borra las matrículas que la promoción trajo a ${anio} y les quita la marca de promovido en ${anio - 1}. No toca a los inscritos nuevos de ${anio} ni a quien se deshabilitó a mano.`}
+                        <DialogDescription asChild>
+                            <div className="text-[#56627F]">
+                                {esAnioEnCurso
+                                    ? `Borra las matrículas que la promoción creó en ${anio + 1} y vuelve a dejar activos a los estudiantes en ${anio}. No toca a los inscritos nuevos de ${anio + 1} ni a quien se deshabilitó a mano. A los reprobados se les borra la matrícula en que repetían.`
+                                    : `Borra las matrículas que la promoción trajo a ${anio} y les quita la marca de promovido en ${anio - 1}. No toca a los inscritos nuevos de ${anio} ni a quien se deshabilitó a mano.`}
+                                <Perdida anio={esAnioEnCurso ? anio + 1 : anio} varios />
+                            </div>
                         </DialogDescription>
                     </DialogHeader>
 
@@ -522,7 +525,7 @@ export function PromocionEstudiante({
     /** Activo en el año en curso: se puede promover y marcar la reprobación. */
     activo: boolean;
     siguiente?: Grado;
-    promocion: { anio: number; grado: string; grupo: string | null; sede: string; condicion: string } | null;
+    promocion: { anio: number; grado: string; grupo: string | null; sede: string; condicion: string; modalidad?: string | null } | null;
 }) {
     const { auth } = usePage<SharedData>().props;
     const [enviando, setEnviando] = useState(false);
@@ -549,22 +552,10 @@ export function PromocionEstudiante({
                         <span>
                             {promocion.condicion === 'repitente' ? 'Repite en' : 'Promovido a'}{' '}
                             <b className="font-semibold">{promocion.grupo ?? promocion.grado}</b> · {promocion.sede} · {promocion.anio}
+                            {promocion.modalidad && <> · Técnica: {promocion.modalidad}</>}
                         </span>
                     </p>
-                    {puede && (
-                        <button
-                            type="button"
-                            disabled={enviando}
-                            onClick={() => {
-                                setEnviando(true);
-                                revertir(anio, { estudiante_id: estudianteId }, { onFin: () => setEnviando(false) });
-                            }}
-                            className="flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-[12px] border-[1.5px] border-[#D3DDF3] bg-white text-[14px] font-semibold text-[#3E4A68] transition hover:bg-[#F5F7FC] disabled:opacity-60"
-                        >
-                            {enviando ? <LoaderCircle className="size-4 animate-spin" /> : <Undo2 className="size-4" />}
-                            Deshacer promoción
-                        </button>
-                    )}
+                    {puede && <DeshacerEstudiante anio={anio} destino={promocion.anio} estudianteId={estudianteId} nombre={nombre} />}
                 </>
             ) : (
                 puede && (
@@ -609,7 +600,6 @@ export function OrigenPromocion({
     activo: boolean;
 }) {
     const { auth } = usePage<SharedData>().props;
-    const [enviando, setEnviando] = useState(false);
     const puede = puedePromover(auth) && activo;
     const de = origen.grupo ?? origen.grado;
 
@@ -632,18 +622,7 @@ export function OrigenPromocion({
             )}
             {puede && (
                 <>
-                    <button
-                        type="button"
-                        disabled={enviando}
-                        onClick={() => {
-                            setEnviando(true);
-                            revertir(anio, { estudiante_id: estudianteId }, { onFin: () => setEnviando(false) });
-                        }}
-                        className="flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-[12px] border-[1.5px] border-[#D3DDF3] bg-white text-[14px] font-semibold text-[#3E4A68] transition hover:bg-[#F5F7FC] disabled:opacity-60"
-                    >
-                        {enviando ? <LoaderCircle className="size-4 animate-spin" /> : <Undo2 className="size-4" />}
-                        Deshacer promoción
-                    </button>
+                    <DeshacerEstudiante anio={anio} destino={anio} estudianteId={estudianteId} nombre={nombre} />
                     <Reprobacion
                         estudianteId={estudianteId}
                         nombre={nombre}
@@ -656,6 +635,79 @@ export function OrigenPromocion({
                 </>
             )}
         </div>
+    );
+}
+
+/** Lo que se pierde al borrar la matrícula del año siguiente (deshacer la promoción, o marcar o quitar la reprobación). */
+function Perdida({ anio, varios = false }: { anio: number; varios?: boolean }) {
+    return (
+        <span className="mt-2 block rounded-[12px] bg-[#FFF6E5] px-3 py-2 text-[13.5px] leading-snug text-[#7A4B00]">
+            {varios
+                ? `Con esas matrículas de ${anio} se pierden el grupo, la técnica y los documentos que se les hayan puesto allí.`
+                : `Se borra su matrícula de ${anio}: el grupo, la técnica y los documentos que se le hayan puesto allí se pierden.`}
+        </span>
+    );
+}
+
+/**
+ * Deshacer la promoción de un estudiante desde su ficha, después de avisar qué se pierde. `anio` es desde
+ * dónde se pide (el año en curso, o el planeado viéndolo); `destino`, el año cuya matrícula se borra.
+ */
+function DeshacerEstudiante({ anio, destino, estudianteId, nombre }: { anio: number; destino: number; estudianteId: number; nombre: string }) {
+    const [abierto, setAbierto] = useState(false);
+    const [enviando, setEnviando] = useState(false);
+
+    return (
+        <>
+            <button
+                type="button"
+                disabled={enviando}
+                onClick={() => setAbierto(true)}
+                className="flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-[12px] border-[1.5px] border-[#D3DDF3] bg-white text-[14px] font-semibold text-[#3E4A68] transition hover:bg-[#F5F7FC] disabled:opacity-60"
+            >
+                {enviando ? <LoaderCircle className="size-4 animate-spin" /> : <Undo2 className="size-4" />}
+                Deshacer promoción
+            </button>
+            <Dialog open={abierto} onOpenChange={(v) => !enviando && setAbierto(v)}>
+                <DialogContent className={dialogo}>
+                    <DialogHeader>
+                        <DialogTitle className="text-xl font-semibold">Deshacer promoción</DialogTitle>
+                        <DialogDescription asChild>
+                            <div className="text-[#56627F]">
+                                {nombre} vuelve a quedar sin promover en {destino - 1}.
+                                <Perdida anio={destino} />
+                            </div>
+                        </DialogDescription>
+                    </DialogHeader>
+                    <div className="flex justify-end gap-2">
+                        <button type="button" onClick={() => setAbierto(false)} disabled={enviando} className={botonSecundario}>
+                            Cancelar
+                        </button>
+                        <button
+                            type="button"
+                            disabled={enviando}
+                            onClick={() => {
+                                setEnviando(true);
+                                revertir(
+                                    anio,
+                                    { estudiante_id: estudianteId },
+                                    {
+                                        onFin: () => {
+                                            setEnviando(false);
+                                            setAbierto(false);
+                                        },
+                                    },
+                                );
+                            }}
+                            className={botonPrimario}
+                        >
+                            {enviando && <LoaderCircle className="size-4 animate-spin" />}
+                            Deshacer
+                        </button>
+                    </div>
+                </DialogContent>
+            </Dialog>
+        </>
     );
 }
 
@@ -747,33 +799,36 @@ function Reprobacion({
                 <DialogContent className={dialogo}>
                     <DialogHeader>
                         <DialogTitle className="text-xl font-semibold">{reprobado ? 'Quitar reprobación' : 'Reprobó el año'}</DialogTitle>
-                        <DialogDescription className="text-[#56627F]">
-                            {desdeSiguiente ? (
-                                reprobado ? (
+                        <DialogDescription asChild>
+                            <div className="text-[#56627F]">
+                                {desdeSiguiente ? (
+                                    reprobado ? (
+                                        <>
+                                            {nombre} ya no repite {grado}: en {anio + 1}{' '}
+                                            <b className="font-semibold text-[#16223F]">pasa al grado siguiente</b>. Su matrícula de {anio + 1} se
+                                            cambia enseguida.
+                                        </>
+                                    ) : (
+                                        <>
+                                            {nombre} reprobó {grado} en {anio}: en {anio + 1}{' '}
+                                            <b className="font-semibold text-[#16223F]">repite {grado}</b>, como repitente. Su matrícula de {anio + 1}{' '}
+                                            se cambia enseguida.
+                                        </>
+                                    )
+                                ) : reprobado ? (
                                     <>
-                                        {nombre} ya no repite {grado}: en {anio + 1}{' '}
-                                        <b className="font-semibold text-[#16223F]">pasa al grado siguiente</b>. Su matrícula de {anio + 1} se cambia
-                                        enseguida.
+                                        {nombre} ya no repite: al promover pasará al grado siguiente.
+                                        {promovido && ` Se quita la matrícula de ${anio + 1} en que repetía; vuelve a promoverlo después.`}
                                     </>
                                 ) : (
                                     <>
-                                        {nombre} reprobó {grado} en {anio}: en {anio + 1}{' '}
-                                        <b className="font-semibold text-[#16223F]">repite {grado}</b>, como repitente. Su matrícula de {anio + 1} se
-                                        cambia enseguida.
+                                        {nombre} sigue activo en {anio}, pero al promover{' '}
+                                        <b className="font-semibold text-[#16223F]">repite {grado}</b> en {anio + 1}, como repitente.
+                                        {promovido && ` Ya lo habían promovido: esa matrícula de ${anio + 1} se quita; vuelve a promoverlo después.`}
                                     </>
-                                )
-                            ) : reprobado ? (
-                                <>
-                                    {nombre} ya no repite: al promover pasará al grado siguiente.
-                                    {promovido && ` Se quita la matrícula de ${anio + 1} en que repetía; vuelve a promoverlo después.`}
-                                </>
-                            ) : (
-                                <>
-                                    {nombre} sigue activo en {anio}, pero al promover <b className="font-semibold text-[#16223F]">repite {grado}</b>{' '}
-                                    en {anio + 1}, como repitente.
-                                    {promovido && ` Ya lo habían promovido: esa matrícula de ${anio + 1} se quita; vuelve a promoverlo después.`}
-                                </>
-                            )}
+                                )}
+                                {promovido && <Perdida anio={anio + 1} />}
+                            </div>
                         </DialogDescription>
                     </DialogHeader>
                     <form onSubmit={enviar} className="flex flex-col gap-4">

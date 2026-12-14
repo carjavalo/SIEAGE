@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Rol;
 use App\Models\User;
 use App\Support\Documentos;
 use Database\Seeders\DatosInicialesSeeder;
@@ -9,6 +10,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
 use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use Tests\TestCase;
 
 class InformeTest extends TestCase
@@ -265,5 +267,101 @@ class InformeTest extends TestCase
 
         $this->actingAs(User::first())->get('/informes/matricula/excel?anio=2026&sede=XX')->assertNotFound();
         $this->actingAs(User::first())->get('/informes/matricula/excel?anio=1990&sede=P')->assertNotFound();
+    }
+
+    /** El libro de una sede como lo baja la secretaría. */
+    private function libro(int $anio, string $sede): Spreadsheet
+    {
+        $respuesta = $this->actingAs($this->secretaria())->get("/informes/matricula/excel?anio={$anio}&sede={$sede}");
+        $respuesta->assertOk();
+        $archivo = tempnam(sys_get_temp_dir(), 'libro');
+        file_put_contents($archivo, $respuesta->streamedContent());
+        $libro = IOFactory::load($archivo);
+        unlink($archivo);
+
+        return $libro;
+    }
+
+    private function secretaria(): User
+    {
+        return User::where('rol_id', Rol::where('nombre', 'secretaria')->value('id'))->first()
+            ?? User::factory()->create(['rol_id' => Rol::where('nombre', 'secretaria')->value('id')]);
+    }
+
+    /** Todo 2026 promovido a 2027: sexto queda sin grupo, décimo sin técnica y undécimo graduado. */
+    private function promoverTodo(): void
+    {
+        $this->seed(DatosInicialesSeeder::class);
+        $this->crearGruposDelSiguiente();
+        $this->actingAs($this->secretaria())->post('/promociones', ['anio' => 2026])->assertSessionHasNoErrors();
+    }
+
+    /** Filas de la hoja con la marca de matriculado (1) en A. */
+    private function unos($hoja): int
+    {
+        return collect($hoja->getRowIterator(3))->filter(fn ($f) => $hoja->getCell('A'.$f->getRowIndex())->getValue() === 1)->count();
+    }
+
+    public function test_el_libro_del_anio_planeado_trae_a_los_de_sexto_que_aun_no_tienen_grupo()
+    {
+        $this->promoverTodo();
+        $anio = DB::table('anios_lectivos')->where('anio', 2027)->value('id');
+        $sede = DB::table('sedes')->where('codigo', 'LF')->value('id');
+        $sinGrupo = DB::table('matriculas')->where(['anio_lectivo_id' => $anio, 'sede_id' => $sede])->whereNull('grupo_id')
+            ->where('grado_id', DB::table('grados')->where('numero', 6)->value('id'));
+        $this->assertGreaterThan(0, $sinGrupo->count());
+
+        $libro = $this->libro(2027, 'LF');
+        $hojas = $libro->getSheetNames();
+        $this->assertContains('6° SIN GRUPO', $hojas);
+        // Va después de los grupos de sexto y antes de los de séptimo.
+        $posicion = array_search('6° SIN GRUPO', $hojas, true);
+        $this->assertSame('6-', substr($hojas[$posicion - 1], 0, 2));
+        $this->assertSame('7-', substr($hojas[$posicion + 1], 0, 2));
+
+        $hoja = $libro->getSheetByName('6° SIN GRUPO');
+        $this->assertSame($sinGrupo->count(), $this->unos($hoja));
+        // En la historia de 2027 dice el grado (así lo entiende el importador) y no hay cupo que marcar en rojo.
+        $this->assertSame('6°', $hoja->getCell('AE3')->getValue());
+        $this->assertNull($hoja->getCell('A1')->getValue());
+
+        // El CONSOLIDADO los cuenta: una fila con la hoja, y entre todas las hojas están todos los matriculados.
+        $consolidado = $libro->getSheetByName('CONSOLIDADO');
+        $fila = collect($consolidado->getRowIterator(8))->first(fn ($f) => $consolidado->getCell('B'.$f->getRowIndex())->getValue() === '6° SIN GRUPO')->getRowIndex();
+        $this->assertEquals($sinGrupo->count(), $consolidado->getCell("G{$fila}")->getOldCalculatedValue());
+        $enHojas = collect($hojas)->reject(fn ($h) => in_array($h, ['CONSOLIDADO', 'TOTAL MODALIDADES', 'DIRECTORES DE GRUPO', 'NO TOCAR'], true))
+            ->sum(fn ($h) => $this->unos($libro->getSheetByName($h)));
+        $this->assertSame(DB::table('matriculas')->where(['anio_lectivo_id' => $anio, 'sede_id' => $sede, 'estado' => 'activo'])->count(), $enHojas);
+        // Sin grupo no hay director.
+        $this->assertNotContains('6° SIN GRUPO', $libro->getSheetByName('DIRECTORES DE GRUPO')->rangeToArray('B3:B60', null, false, false, false));
+    }
+
+    public function test_el_libro_cuenta_a_los_graduados_y_a_los_de_decimo_sin_tecnica()
+    {
+        $this->promoverTodo();
+        $p = DB::table('sedes')->where('codigo', 'P')->value('id');
+
+        // 2026: los de undécimo ya se graduaron, pero estuvieron matriculados ese año.
+        $grupo = DB::table('grupos as g')->join('grados as gr', 'gr.id', '=', 'g.grado_id')
+            ->where('g.anio_lectivo_id', DB::table('anios_lectivos')->where('anio', 2026)->value('id'))->where('g.sede_id', $p)->where('gr.numero', 11)
+            ->orderBy('g.numero')->first(['g.id', 'g.codigo']);
+        $graduados = DB::table('matriculas as m')->join('estudiantes as e', 'e.id', '=', 'm.estudiante_id')->whereNull('e.deleted_at')
+            ->where('m.grupo_id', $grupo->id)->where('m.estado', 'graduado')->count();
+        $this->assertGreaterThan(0, $graduados);
+        $this->assertSame($graduados, $this->unos($this->libro(2026, 'P')->getSheetByName($grupo->codigo)));
+
+        // 2027: décimo aún sin técnica; TOTAL MODALIDADES los cuenta en «SIN TÉCNICA» y el grado no queda en 0.
+        $anio = DB::table('anios_lectivos')->where('anio', 2027)->value('id');
+        $decimo = DB::table('matriculas as m')->join('estudiantes as e', 'e.id', '=', 'm.estudiante_id')->whereNull('e.deleted_at')
+            ->where(['m.anio_lectivo_id' => $anio, 'm.sede_id' => $p, 'm.estado' => 'activo'])->whereNull('m.modalidad_id')
+            ->where('m.grado_id', DB::table('grados')->where('numero', 10)->value('id'))->where('m.jornada', '!=', 'Sabatina')->count();
+        $this->assertGreaterThan(0, $decimo);
+        $hoja = $this->libro(2027, 'P')->getSheetByName('TOTAL MODALIDADES');
+        $celdas = $hoja->toArray(null, false, false, true);
+        $columna = array_search('SIN TÉCNICA', $celdas[2], true);
+        $this->assertNotFalse($columna);
+        // La primera tabla es la de décimo: su fila TOTAL.
+        $total = collect($celdas)->keys()->first(fn ($r) => $celdas[$r]['B'] === 'TOTAL');
+        $this->assertEquals($decimo, $hoja->getCell($columna.$total)->getOldCalculatedValue());
     }
 }
