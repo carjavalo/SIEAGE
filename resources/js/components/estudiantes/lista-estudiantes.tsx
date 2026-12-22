@@ -10,7 +10,15 @@ import { type ReactNode, type RefObject, memo, useMemo } from 'react';
 const alto = '[@media(min-height:860px)]';
 
 /** En el año planeado lo que falta (la jornada de 6.º, la técnica de media) se dice «Por asignar». */
-type Columnas = { jornada: boolean; modalidad: boolean; todosNuevos: boolean; jornadaPorAsignar?: boolean; tecnicaPorAsignar?: boolean };
+type Columnas = {
+    jornada: boolean;
+    modalidad: boolean;
+    todosNuevos: boolean;
+    /** Hay activos sin grupo: las columnas Grupo y Jornada se ensanchan para decirlo. */
+    sinGrupo?: boolean;
+    jornadaPorAsignar?: boolean;
+    tecnicaPorAsignar?: boolean;
+};
 
 type Props = {
     /** Llegando otro grado o año: se ven las columnas con filas en esqueleto. */
@@ -20,6 +28,8 @@ type Props = {
     grupo: Grupo | undefined;
     estado: FiltroEstado;
     conteos: Record<FiltroEstado, number>;
+    /** Hay alguien por asignar en lo que se ve: aparece su filtro. */
+    hayPorAsignar: boolean;
     filtro: string;
     buscadas: string[];
     total: number;
@@ -46,6 +56,7 @@ export type Marcar = { marcados: ReadonlySet<number>; onUno: (id: number) => voi
 
 const opcionesEstado: { clave: FiltroEstado; nombre: string; titulo?: string }[] = [
     { clave: 'activo', nombre: 'Activos' },
+    { clave: 'por_asignar', nombre: 'Por asignar', titulo: 'Activos que aún no tienen grupo o, en 10.º y 11.º, técnica' },
     { clave: 'inactivo', nombre: 'Retirados', titulo: 'Retirados, cancelados y trasladados' },
     { clave: 'todos', nombre: 'Todos' },
 ];
@@ -63,6 +74,8 @@ const Sep = () => (
 /** Tercera franja: la lista del grado (o del grupo elegido) con sus filtros. */
 export function ListaEstudiantes(p: Props) {
     const hayTexto = p.buscadas.length > 0;
+    // «Por asignar» solo si hay a quién (o si ya se eligió: al terminar de asignar no desaparece de golpe).
+    const estados = opcionesEstado.filter((o) => o.clave !== 'por_asignar' || p.hayPorAsignar || p.estado === 'por_asignar');
     // Con marcados, la barra flota al pie de la lista: se deja lugar para ver la última fila.
     const conMarcados = !!p.marcar && p.filas.some((e) => p.marcar!.marcados.has(e.id));
 
@@ -78,8 +91,8 @@ export function ListaEstudiantes(p: Props) {
             >
                 <Alcance cargando={p.cargando} grado={p.grado} grupos={p.grupos} grupo={p.grupo} onQuitarGrupo={p.onQuitarGrupo} />
 
-                <div role="group" aria-label="Estado" className="flex shrink-0 gap-0.5 rounded-[11px] bg-[#F1F4FA] p-[3px]">
-                    {opcionesEstado.map((o) => {
+                <div role="group" aria-label="Estado" className="flex shrink-0 gap-0.5 rounded-[11px] bg-[#F1F4FA] p-[3px] max-sm:flex-wrap">
+                    {estados.map((o) => {
                         const activo = p.estado === o.clave;
                         return (
                             <button
@@ -173,7 +186,13 @@ export function ListaEstudiantes(p: Props) {
                 />
                 {p.filas.length === 0 &&
                     !p.cargando &&
-                    (p.grupos.length === 0 && p.total === 0 ? (
+                    (p.estado === 'por_asignar' && p.total === 0 ? (
+                        <Vacio
+                            titulo="No queda nadie por asignar aquí"
+                            texto="Todos los activos tienen lo que les faltaba."
+                            onQuitar={p.onQuitarFiltros}
+                        />
+                    ) : p.grupos.length === 0 && p.total === 0 ? (
                         <Vacio titulo={`${p.grado?.nombre ?? 'Este grado'} no tiene estudiantes matriculados este año`} />
                     ) : (
                         <Vacio
@@ -220,9 +239,10 @@ function Alcance({
     }
 
     return (
-        // md:flex-1: ocupa lo que sobra y se acorta antes de que los botones bajen de línea; si la lista es
-        // angosta (no quedaría ni el nombre del grado), va sola en la primera línea y los botones debajo.
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 md:flex-1 md:flex-nowrap @max-[1100px]/lista:basis-full">
+        // md:flex-1: ocupa lo que sobra y se acortan las cifras antes de que los botones bajen de línea; el
+        // nombre del grado y el grupo elegido no se acortan (md:min-w-fit), así no quedan debajo de los
+        // filtros. Si la lista es angosta, va sola en la primera línea y los botones debajo.
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 md:min-w-fit md:flex-1 md:flex-nowrap @max-[1100px]/lista:basis-full">
             {grupo ? (
                 <>
                     <button
@@ -252,7 +272,8 @@ function Alcance({
                 <h2 className="min-w-0 truncate text-[16px] font-semibold tracking-[-0.01em]">{nombre}</h2>
             )}
             {alcance.length > 0 && (
-                <p className="min-w-0 text-[14px] text-[#56627F] md:truncate">
+                // md:w-0 + md:grow: no pide ancho propio, toma el que quede.
+                <p className="min-w-0 text-[14px] text-[#56627F] md:w-0 md:grow md:truncate">
                     <Cifra>{activos}</Cifra> de {cupos} cupos
                     <Sep />
                     {libres >= 0 ? (
@@ -307,9 +328,8 @@ type Columna = {
 };
 
 const guion = <span className="text-[#6B7690]">—</span>;
-const porAsignar = (
-    <span className="rounded-full bg-[#FFF6E5] px-2 py-0.5 text-[12.5px] font-medium whitespace-nowrap text-[#7A4B00]">Por asignar</span>
-);
+const pastillaFalta = 'rounded-full bg-[#FFF6E5] px-2 py-0.5 text-[12.5px] font-medium whitespace-nowrap text-[#7A4B00]';
+const porAsignar = <span className={pastillaFalta}>Por asignar</span>;
 
 /** Las columnas que no distinguen nada en el grado (una jornada, sin modalidad) no aparecen. La sede, siempre: dice de dónde es cada uno. */
 function armarColumnas(c: Columnas): Columna[] {
@@ -360,9 +380,14 @@ function armarColumnas(c: Columnas): Columna[] {
         },
         {
             titulo: 'Grupo',
-            ancho: 'w-[76px]',
+            ancho: c.sinGrupo ? 'w-[108px]' : 'w-[76px]',
             barra: 'w-9',
-            celda: (e) => <span className="font-semibold text-[#16223F] tabular-nums">{e.grupo ?? '—'}</span>,
+            celda: (e) =>
+                e.por_asignar === 'grupo' ? (
+                    <span className={pastillaFalta}>Sin grupo</span>
+                ) : (
+                    <span className="font-semibold text-[#16223F] tabular-nums">{e.grupo ?? '—'}</span>
+                ),
         },
         {
             titulo: 'Sede',
@@ -378,7 +403,7 @@ function armarColumnas(c: Columnas): Columna[] {
         },
         c.jornada && {
             titulo: 'Jornada',
-            ancho: 'w-[92px]',
+            ancho: c.sinGrupo ? 'w-[108px]' : 'w-[92px]',
             visible: 'hidden lg:table-cell',
             barra: 'w-12',
             celda: (e) =>

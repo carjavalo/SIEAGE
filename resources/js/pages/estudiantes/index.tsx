@@ -19,6 +19,7 @@ import {
     type FichaDetalle,
     type FiltroEstado,
     type Grado,
+    type GradoPorAsignar,
     type Grupo,
     type GrupoDestino,
     type Resultado,
@@ -47,6 +48,10 @@ type Props = {
     gradoId: number | null;
     sabatina: Sabatina;
     totales: { activos: number; nuevos: number; antiguos: number; retirados: number };
+    /** En qué año y grado hay estudiantes sin grupo o sin técnica. */
+    porAsignar: GradoPorAsignar[];
+    /** ?por_asignar=1: la lista empieza filtrada con ellos. */
+    soloPorAsignar: boolean;
     grupos: Grupo[];
     gruposDestino: GrupoDestino[];
     estudiantes: Estudiante[];
@@ -73,6 +78,8 @@ export default function Estudiantes({
     gradoId,
     sabatina,
     totales,
+    porAsignar,
+    soloPorAsignar,
     grupos: gruposServidor,
     gruposDestino,
     estudiantes,
@@ -83,7 +90,10 @@ export default function Estudiantes({
     // Si la URL trae ?ver= (p. ej. desde la búsqueda global), se abre con esa ficha.
     const inicial = detalle ? estudiantes.find((e) => e.id === detalle.estudiante.id) : undefined;
     const [grupoId, setGrupoId] = useState<number | null>(null);
-    const [estado, setEstado] = useState<FiltroEstado>(inicial && inicial.estado !== 'activo' ? 'todos' : 'activo');
+    const [estado, setEstado] = useState<FiltroEstado>(() => {
+        const pedido = soloPorAsignar ? 'por_asignar' : 'activo';
+        return inicial && !cumpleEstado(inicial, pedido) ? 'todos' : pedido;
+    });
     const [filtro, setFiltro] = useState('');
     const campoFiltro = useRef<HTMLInputElement>(null);
     const campoBusqueda = useRef<HTMLInputElement>(null);
@@ -123,17 +133,20 @@ export default function Estudiantes({
     const buscadas = useMemo(() => palabras(filtro), [filtro]);
     const delAlcance = useMemo(() => estudiantes.filter((e) => grupoId === null || e.grupo_id === grupoId), [estudiantes, grupoId]);
     const conTexto = useMemo(() => delAlcance.filter((e) => cumpleTexto(e, buscadas)), [delAlcance, buscadas]);
-    const visibles = useMemo(() => conTexto.filter((e) => cumpleEstado(e.estado, estado)), [conTexto, estado]);
+    const visibles = useMemo(() => conTexto.filter((e) => cumpleEstado(e, estado)), [conTexto, estado]);
     const ids = useMemo(() => visibles.map((e) => e.id), [visibles]);
     const conteos = useMemo(
         () => ({
-            activo: conTexto.filter((e) => e.estado === 'activo').length,
-            inactivo: conTexto.filter((e) => e.estado !== 'activo').length,
+            activo: conTexto.filter((e) => cumpleEstado(e, 'activo')).length,
+            por_asignar: conTexto.filter((e) => cumpleEstado(e, 'por_asignar')).length,
+            inactivo: conTexto.filter((e) => cumpleEstado(e, 'inactivo')).length,
             todos: conTexto.length,
         }),
         [conTexto],
     );
-    const total = useMemo(() => delAlcance.filter((e) => cumpleEstado(e.estado, estado)).length, [delAlcance, estado]);
+    const total = useMemo(() => delAlcance.filter((e) => cumpleEstado(e, estado)).length, [delAlcance, estado]);
+
+    const faltaEn = (id: number) => estudiantes.some((e) => e.grupo_id === id && e.por_asignar !== null);
 
     // Marcar varios en la lista para promoverlos (solo en el año en curso) o cambiarlos de grupo a la vez
     // (también en el planeado).
@@ -179,6 +192,7 @@ export default function Estudiantes({
             jornada: new Set(grupos.map((g) => g.jornada)).size > 1 || (anioPlaneado && estudiantes.some((e) => !e.jornada)),
             modalidad: conTecnica || estudiantes.some((e) => e.modalidad),
             todosNuevos: estudiantes.length > 0 && estudiantes.every((e) => e.condicion === 'nuevo'),
+            sinGrupo: estudiantes.some((e) => e.por_asignar === 'grupo'),
             jornadaPorAsignar: anioPlaneado,
             tecnicaPorAsignar: anioPlaneado && conTecnica,
         }),
@@ -209,7 +223,7 @@ export default function Estudiantes({
         const e = estudiantes.find((x) => x.id === r.id);
         if (!e) return;
         if (grupoId !== null && grupoId !== e.grupo_id) setGrupoId(null);
-        if (!cumpleEstado(e.estado, estado)) setEstado('todos');
+        if (!cumpleEstado(e, estado)) setEstado('todos');
         setFiltro('');
         ficha.elegir(e.id, { abrir: true, centrar: true });
     };
@@ -226,6 +240,7 @@ export default function Estudiantes({
                 gradoId={gradoDestino}
                 sabatina={{ ...sabatina, elegida: enSabatina }}
                 totales={totales}
+                porAsignar={porAsignar}
                 busqueda={busqueda}
                 entrada={campoBusqueda}
                 onElegir={irAResultado}
@@ -255,6 +270,8 @@ export default function Estudiantes({
                     }
                     onElegir={(id) => {
                         setGrupoId(id);
+                        // A los de ese grupo no les falta nada (los sin grupo no están en ninguna tarjeta): se ven sus activos.
+                        if (estado === 'por_asignar' && id !== null && !faltaEn(id)) setEstado('activo');
                         ficha.alInicio();
                     }}
                 />
@@ -268,6 +285,7 @@ export default function Estudiantes({
                     grupo={grupo}
                     estado={estado}
                     conteos={conteos}
+                    hayPorAsignar={estudiantes.some((e) => e.por_asignar !== null)}
                     filtro={filtro}
                     buscadas={buscadas}
                     total={total}
@@ -278,6 +296,8 @@ export default function Estudiantes({
                     campoFiltro={campoFiltro}
                     onEstado={(e) => {
                         setEstado(e);
+                        // Y al revés: si en el grupo elegido no falta nadie, se ven los del grado.
+                        if (e === 'por_asignar' && grupoId !== null && !faltaEn(grupoId)) setGrupoId(null);
                         ficha.alInicio();
                     }}
                     onFiltro={(texto) => {

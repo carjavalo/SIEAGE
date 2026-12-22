@@ -1,8 +1,9 @@
 import { Desplegable } from '@/components/desplegable';
 import { ResultadosEsqueleto } from '@/components/esqueleto';
 import { Marca, Resaltado, iniciales } from '@/components/estudiantes/etiquetas';
+import { PorAsignar } from '@/components/estudiantes/por-asignar';
 import { bordesDesvanecidos, useBordesDesplazables } from '@/hooks/use-bordes-desplazables';
-import { type Grado, type Resultado, type Sabatina, type SedeFiltro, gradoCorto, numero, palabras } from '@/lib/estudiantes';
+import { type Grado, type GradoPorAsignar, type Resultado, type Sabatina, type SedeFiltro, gradoCorto, numero, palabras } from '@/lib/estudiantes';
 import { cn } from '@/lib/utils';
 import { router } from '@inertiajs/react';
 import { Search, X } from 'lucide-react';
@@ -21,6 +22,8 @@ type Props = {
     /** La pestaña de la jornada sabatina, al final de los grados. */
     sabatina: Sabatina;
     totales: { activos: number; nuevos: number; retirados: number };
+    /** Los grados con estudiantes sin grupo o sin técnica (en cualquier año abierto). */
+    porAsignar: GradoPorAsignar[];
     busqueda?: Resultado[];
     entrada: RefObject<HTMLInputElement | null>;
     onElegir: (r: Resultado) => void;
@@ -29,7 +32,21 @@ type Props = {
 const alto = '[@media(min-height:860px)]';
 
 /** Primera franja: título con el año, grados en segmentos y búsqueda en toda la institución. */
-export function Cabecera({ anios, anio, sedes, sede, todasLasSedes, grados, gradoId, sabatina, totales, busqueda, entrada, onElegir }: Props) {
+export function Cabecera({
+    anios,
+    anio,
+    sedes,
+    sede,
+    todasLasSedes,
+    grados,
+    gradoId,
+    sabatina,
+    totales,
+    porAsignar,
+    busqueda,
+    entrada,
+    onElegir,
+}: Props) {
     // En pantallas medianas los grados no caben: la franja se desplaza, se desvanece donde hay más
     // y el grado elegido (p. ej. Sabatina, al final) siempre queda a la vista.
     const franja = useRef<HTMLElement>(null);
@@ -105,29 +122,32 @@ export function Cabecera({ anios, anio, sedes, sede, todasLasSedes, grados, grad
                         </button>
                     )}
                 </div>
-                <dl
-                    title={sede ? `Solo la sede ${sedes.find((s) => s.codigo === sede)?.nombre}` : undefined}
-                    className={`mt-0.5 flex items-baseline gap-1.5 text-[13px] leading-4 whitespace-nowrap text-[#56627F] ${alto}:mt-1 ${alto}:text-[14px] ${alto}:leading-5`}
-                >
-                    {[
-                        [totales.activos, 'activos'],
-                        [totales.nuevos, 'nuevos'],
-                        [totales.retirados, 'retirados'],
-                    ].map(([n, texto], i) => (
-                        <Fragment key={texto}>
-                            {i > 0 && (
-                                <span aria-hidden className="text-[#8C97B3]">
-                                    ·
-                                </span>
-                            )}
-                            <div className="flex items-baseline gap-1">
-                                <dt className="sr-only">{texto}</dt>
-                                <dd className="font-semibold text-[#16223F] tabular-nums">{numero(Number(n))}</dd>
-                                <span aria-hidden>{texto}</span>
-                            </div>
-                        </Fragment>
-                    ))}
-                </dl>
+                <div className={`mt-0.5 flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-x-3 gap-y-1 ${alto}:mt-1`}>
+                    <dl
+                        title={sede ? `Solo la sede ${sedes.find((s) => s.codigo === sede)?.nombre}` : undefined}
+                        className={`flex items-baseline gap-1.5 text-[13px] leading-4 whitespace-nowrap text-[#56627F] ${alto}:text-[14px] ${alto}:leading-5`}
+                    >
+                        {[
+                            [totales.activos, 'activos'],
+                            [totales.nuevos, 'nuevos'],
+                            [totales.retirados, 'retirados'],
+                        ].map(([n, texto], i) => (
+                            <Fragment key={texto}>
+                                {i > 0 && (
+                                    <span aria-hidden className="text-[#8C97B3]">
+                                        ·
+                                    </span>
+                                )}
+                                <div className="flex items-baseline gap-1">
+                                    <dt className="sr-only">{texto}</dt>
+                                    <dd className="font-semibold text-[#16223F] tabular-nums">{numero(Number(n))}</dd>
+                                    <span aria-hidden>{texto}</span>
+                                </div>
+                            </Fragment>
+                        ))}
+                    </dl>
+                    <PorAsignar grados={porAsignar} sede={sede} />
+                </div>
             </div>
 
             <nav

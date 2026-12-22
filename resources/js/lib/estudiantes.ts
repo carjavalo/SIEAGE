@@ -57,7 +57,12 @@ export type Estudiante = {
     edad: AlertaEdad | null;
     /** Su grado (en la jornada sabatina, el equivalente de su ciclo). */
     grado_numero: number;
+    /** Activo en un año abierto: lo que falta asignarle (App\Support\PorAsignar), o null si ya está completo. */
+    por_asignar: 'grupo' | 'tecnica' | null;
 };
+
+/** Un grado de un año abierto con estudiantes por asignar. */
+export type GradoPorAsignar = { anio: number; grado_id: number; grado: string; sin_grupo: number; sin_tecnica: number };
 
 /** Tabla de edades del colegio (App\Support\Edades): fuera de la edad adecuada, cómo está. */
 export type AlertaEdad = { estado: 'aceptable' | 'extraedad'; edad: number; adecuada: number; aceptableHasta: number; anio: number };
@@ -228,11 +233,14 @@ export type DocumentosEstudiante = {
     registro: { por: string | null; en: string } | null;
 };
 
-/** Filtro de estado de la lista: "inactivo" agrupa retirados, cancelados y trasladados. */
-export type FiltroEstado = 'activo' | 'inactivo' | 'todos';
+/** Filtro de estado de la lista: "inactivo" agrupa retirados, cancelados y trasladados; "por_asignar", los activos sin grupo o sin técnica. */
+export type FiltroEstado = 'activo' | 'por_asignar' | 'inactivo' | 'todos';
 
-export const cumpleEstado = (estado: string, filtro: FiltroEstado) =>
-    filtro === 'todos' || (filtro === 'activo' ? estado === 'activo' : estado !== 'activo');
+export const cumpleEstado = (e: Pick<Estudiante, 'estado' | 'por_asignar'>, filtro: FiltroEstado) => {
+    if (filtro === 'todos') return true;
+    if (filtro === 'por_asignar') return e.por_asignar !== null;
+    return filtro === 'activo' ? e.estado === 'activo' : e.estado !== 'activo';
+};
 
 export const numero = (n: number) => n.toLocaleString('es-CO');
 

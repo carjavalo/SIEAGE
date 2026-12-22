@@ -12,6 +12,7 @@ use App\Support\Constancias;
 use App\Support\Documentos;
 use App\Support\Edades;
 use App\Support\Grupos;
+use App\Support\PorAsignar;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -112,6 +113,7 @@ class EstudianteController extends Controller
             ->join('estudiantes as e', 'e.id', '=', 'm.estudiante_id')
             ->join('sedes as s', 's.id', '=', 'm.sede_id')
             ->join('grados as gr', 'gr.id', '=', 'm.grado_id')
+            ->join('anios_lectivos as al', 'al.id', '=', 'm.anio_lectivo_id')
             ->leftJoin('grupos as g', 'g.id', '=', 'm.grupo_id')
             ->leftJoin('modalidades as mo', 'mo.id', '=', 'm.modalidad_id')
             ->leftJoin('estudiante_acudiente as ea', function ($join) {
@@ -134,6 +136,7 @@ class EstudianteController extends Controller
                 'm.condicion', 'm.estado', 'a.nombre_completo as acudiente',
                 DB::raw('coalesce(a.telefono_celular, a.telefono_fijo) as telefono'),
                 'gsig.codigo as promovido_a', 'e.fecha_nacimiento', 'gr.numero as grado_numero',
+                DB::raw(PorAsignar::SQL.' as por_asignar'),
             ]);
         // La alerta de edad según la tabla de la institución (null si la edad es la adecuada),
         // con el grado de cada uno (en la jornada sabatina hay de varios).
@@ -175,6 +178,12 @@ class EstudianteController extends Controller
                 'graduandos' => (int) ($resumenSabatina->graduandos ?? 0),
             ],
             'totales' => array_map('intval', (array) $totales),
+            // A quiénes hay que asignarles grupo o técnica y en qué año y grado están; ?por_asignar=1
+            // abre la lista ya filtrada con ellos. El aviso es para quien puede asignarlos.
+            'porAsignar' => fn () => $request->user()?->can('editar-estudiantes')
+                ? PorAsignar::resumen(fn ($q) => $enSede($q, 'm.sede_id', 'm.grado_id'))
+                : [],
+            'soloPorAsignar' => $request->boolean('por_asignar'),
             'grupos' => $grupos,
             // Grupos del grado siguiente (año siguiente) para promover un grupo completo a uno elegido.
             'gruposDestino' => $gruposDestino,

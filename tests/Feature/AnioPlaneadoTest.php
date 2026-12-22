@@ -273,6 +273,51 @@ class AnioPlaneadoTest extends TestCase
         $this->assertNull(DB::table('matriculas')->where('estudiante_id', $a)->where('anio_lectivo_id', $this->anioId(2027))->value('modalidad_id'));
     }
 
+    public function test_los_que_estan_por_asignar_se_cuentan_por_grado_y_se_filtran_en_la_lista()
+    {
+        // Uno de sexto sin grupo y dos de décimo sin técnica, en 2027.
+        $sexto = DB::table('matriculas')->where('anio_lectivo_id', $this->anioId(2026))->where('grado_id', $this->grado(5))->where('estado', 'activo')->value('estudiante_id');
+        $this->actingAs($this->secretaria)->post('/promociones', ['anio' => 2026, 'estudiante_id' => $sexto])->assertSessionHasNoErrors();
+        [$a, $b] = $this->dosDeDecimo();
+        $en2027 = fn (int $id) => DB::table('matriculas')->where('estudiante_id', $id)->where('anio_lectivo_id', $this->anioId(2027));
+        $resumen = fn (string $url = '/estudiantes?anio=2026', ?User $quien = null) => $this->actingAs($quien ?? $this->secretaria)->get($url)->viewData('page')['props']['porAsignar'];
+        $falta = fn (int $id, int $grado) => collect($this->actingAs($this->secretaria)->get('/estudiantes?anio=2027&grado='.$this->grado($grado))
+            ->viewData('page')['props']['estudiantes'])->firstWhere('id', $id)->por_asignar;
+
+        // Se avisa aunque se esté viendo 2026: en qué año y grado están y qué les falta.
+        $this->assertSame([
+            [2027, $this->grado(6), 1, 0],
+            [2027, $this->grado(10), 0, 2],
+        ], array_map(fn ($g) => [$g['anio'], $g['grado_id'], $g['sin_grupo'], $g['sin_tecnica']], $resumen()));
+        $this->assertSame(['grupo', 'tecnica', 'tecnica'], [$falta($sexto, 6), $falta($a, 10), $falta($b, 10)]);
+
+        // El enlace abre la lista ya filtrada; sin él, no.
+        $this->actingAs($this->secretaria)->get('/estudiantes?anio=2027&grado='.$this->grado(6).'&por_asignar=1')
+            ->assertInertia(fn (Assert $page) => $page->where('gradoId', $this->grado(6))->where('soloPorAsignar', true));
+        $this->actingAs($this->secretaria)->get('/estudiantes?anio=2027')->assertInertia(fn (Assert $page) => $page->where('soloPorAsignar', false));
+
+        // Con una sede elegida, solo los de esa sede.
+        $codigo = fn (int $id) => DB::table('sedes')->where('id', $en2027($id)->value('sede_id'))->value('codigo');
+        $otra = DB::table('sedes')->whereNotIn('codigo', [$codigo($sexto), $codigo($a), $codigo($b)])->value('codigo');
+        $this->assertSame([], $resumen("/estudiantes?anio=2027&sede={$otra}"));
+
+        // Al asignar, el retirado y el sabatino (no lleva técnica) dejan de contar.
+        $en2027($sexto)->update(['grupo_id' => DB::table('grupos')->where('anio_lectivo_id', $this->anioId(2027))->where('grado_id', $this->grado(6))->value('id')]);
+        $en2027($a)->update(['estado' => 'retirado']);
+        $en2027($b)->update(['jornada' => 'Sabatina']);
+        $this->assertSame([], $resumen());
+        $this->assertSame([null, null, null], [$falta($sexto, 6), $falta($a, 10), $falta($b, 10)]);
+
+        // En el año en curso, a quien quedó sin grupo también; en uno cerrado, no. La técnica solo en el planeado.
+        DB::table('matriculas')->where('id', $this->m->id)->update(['grupo_id' => null]);
+        $this->assertSame([[2026, $this->grado(4), 1, 0]], array_map(fn ($g) => [$g['anio'], $g['grado_id'], $g['sin_grupo'], $g['sin_tecnica']], $resumen()));
+        // El docente no asigna: a él no se le avisa.
+        $docente = User::factory()->create(['rol_id' => Rol::where('nombre', 'docente')->value('id')]);
+        $this->assertSame([], $resumen('/estudiantes?anio=2026', $docente));
+        DB::table('anios_lectivos')->where('anio', 2026)->update(['estado' => 'cerrado']);
+        $this->assertSame([], $resumen());
+    }
+
     public function test_la_tecnica_a_varios_es_todo_o_nada_y_solo_de_decimo_y_once_no_sabatinos()
     {
         [$a, $b] = $this->dosDeDecimo();
